@@ -1010,6 +1010,41 @@ azdocli boards backlog list --top 10
 azdocli boards backlog list --team "Web Team" -o json
 ```
 
+### `azdocli boards sprint`
+
+Show how a team's current sprint is going, and manage the capacity planned into it. Every subcommand takes `--team <NAME>`, defaulting to the project's default team.
+
+| Subcommand | Flags | Description |
+|------------|-------|-------------|
+| `show` | `-p, --project`, `--team` | The sprint's work items grouped by state, with effort and remaining work totals per state |
+| `capacity` | `-p, --project`, `--team` | Each member's capacity for the rest of the sprint against the remaining work assigned to them |
+| `set-capacity` | `-p, --project`, `--team`, `--member <USER>` (required), `--per-day <HOURS>`, `--activity <NAME>`, `--day-off <DATE>` | Set a member's hours a day and/or days off, then show the team's capacity |
+| `set-days-off` | `-p, --project`, `--team`, `--day-off <DATE>` (required, repeatable) | Set the days the whole team is off, then show the team's capacity |
+
+`set-capacity` needs at least one of `--per-day` and `--day-off`; `--activity` requires `--per-day`. `--member` takes an email or unique name, a display name, or `@me`.
+
+A day off is a date, `2026-11-24`, or a run of days, `2026-11-24..2026-11-26`. Both setters replace what was set before.
+
+```bash
+# How the current sprint is going, and what is left in it
+azdocli boards sprint show
+azdocli boards sprint show --team "Web Team" -o json
+
+# Capacity left per member
+azdocli boards sprint capacity
+
+# 6 hours a day of development, off on 24 November
+azdocli boards sprint set-capacity --member "@me" --per-day 6 --activity Development --day-off 2026-11-24
+
+# Change only someone's days off, keeping their hours
+azdocli boards sprint set-capacity --member jane@example.com --day-off 2026-11-24..2026-11-26
+
+# Public holidays for the whole team
+azdocli boards sprint set-days-off --day-off 2026-12-24..2026-12-26 --day-off 2026-12-31
+```
+
+`capacity` counts the team's working days from today, by your computer's local date, to the sprint's finish date, less team and personal days off. A ⚠️ marks members with more remaining work than capacity; work assigned to someone without capacity, or to no one, is listed below the total. A sprint with no start and finish dates has no capacity to count, and says so.
+
 ### `azdocli boards area`
 
 Manage a project's area paths and the areas each team owns. `--path` accepts the absolute form (`\MyProject\Area\Team A`), the work-item form (`MyProject\Team A`), or a path relative to the project root (`Team A`). All commands take `-p, --project`.
