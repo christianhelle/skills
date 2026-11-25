@@ -759,7 +759,6 @@ azdocli boards work-item create task --title "Write tests" -o json | jq .id
 ```
 
 `--effort` picks the field the type really has: Effort in Scrum, Story Points in Agile, Size in CMMI. A type with none of them is refused, so use `--field` there.
-```
 
 ### `azdocli boards work-item update`
 
