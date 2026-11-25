@@ -867,6 +867,23 @@ azdocli boards work-item comment list --id 123 --top 5
 azdocli boards work-item comment add --id 123 --message "Reproduced on the staging build"
 ```
 
+### `azdocli boards work-item attachment`
+
+List and download the files attached to a work item.
+
+| Subcommand | Flags | Description |
+|------------|-------|-------------|
+| `list` | `-i, --id <ID>`, `-p, --project <NAME>` | List the attachments with their size and ID |
+| `download` | `-i, --id <ID>`, `-p, --project <NAME>`, `--name <FILE>`, `--dir <DIR>` (default `.`) | Download all attachments, or only the one named |
+
+```bash
+azdocli boards work-item attachment list --id 123
+azdocli boards work-item attachment download --id 123
+azdocli boards work-item attachment download --id 123 --name spec.md --dir ./specs
+```
+
+A download never overwrites an existing file; remove it or pick another `--dir`. Attachment names are reduced to their last path component, so a name like `../../x` cannot write outside `--dir`. `download` is `text` only.
+
 ### `azdocli boards query`
 
 Run a WIQL query and list the work items it returns.
