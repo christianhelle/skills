@@ -759,22 +759,48 @@ azdocli boards work-item create task --title "Write tests" -o json | jq .id
 
 ### `azdocli boards work-item update`
 
-Update a work item.
+Update one or more work items. All the content flags of `work-item create` work here too.
 
 | Flag | Required | Description |
 |------|----------|-------------|
-| `-i, --id <ID>` | Yes | Work item ID (numeric) |
+| `-i, --id <ID>` | Yes | Work item ID; repeat the flag or separate IDs with commas to change several at once |
 | `-p, --project <NAME>` | No | Team project |
 | `--title <TITLE>` | No | New title |
-| `--description <DESC>` | No | New description |
 | `--state <STATE>` | No | New state (e.g., `Resolved`, `Closed`) |
-| `--priority <N>` | No | New priority (1-4) |
-| `--iteration <PATH>` | No | New iteration path (`System.IterationPath`) |
+| `--iteration <PATH>` | No | New iteration path, or `@current` for the team's current sprint |
 | `--area <PATH>` | No | New area path (`System.AreaPath`) |
+| `--assigned-to <USER>` | No | New assignee; email or `@me`. `""` unassigns |
+| `--team <NAME>` | No | Team whose current sprint `@current` means |
+| `--effort <POINTS>` | No | New Effort, Story Points or Size, whichever the type has |
+| `--original-estimate <HOURS>` | No | New original estimate in hours |
+| `--remaining-work <HOURS>` | No | New remaining work in hours |
+| `--completed-work <HOURS>` | No | New completed work in hours |
+| `--priority <N>` | No | New priority (1-4) |
+| `--description <DESC>` / `--description-file <PATH>` | No | New description, inline or from a file |
+| `--acceptance-criteria <TEXT>` / `--acceptance-criteria-file <PATH>` | No | New acceptance criteria |
+| `--tag <TAG>` | No | Adds a tag, keeping the existing ones; repeatable or comma-separated |
+| `--remove-tag <TAG>` | No | Removes a tag, keeping the others; repeatable or comma-separated |
+| `--parent <ID>` | No | New parent work item; replaces the current parent |
+| `--field <REF=VALUE>` | No | Any field by reference name; repeatable |
+| `--attachment <PATH>` | No | Repeatable; uploads the file and attaches it |
+
+With several IDs, one failure does not stop the others: the command fails at the end, naming the ones that did not update.
 
 ```bash
 azdocli boards work-item update --id 123 --state Active --priority 2
 azdocli boards work-item update --id 123 --iteration "MyProject\Sprint 1" --area "MyProject\Team A"
+
+# Add tags and acceptance criteria, and attach a design
+azdocli boards work-item update --id 123 --tag needs-review --acceptance-criteria "Given ..." --attachment design.png
+
+# Swap one tag for another
+azdocli boards work-item update --id 123 --tag ready --remove-tag needs-review
+
+# Move a backlog item to another feature
+azdocli boards work-item update --id 123 --parent 456
+
+# Pull several items into the current sprint at once
+azdocli boards work-item update --id 123,124,125 --iteration "@current" --tag sprint-12
 ```
 
 ### `azdocli boards work-item delete`
