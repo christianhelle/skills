@@ -268,6 +268,7 @@ Feeds are organization-scoped by default; pass `--project` (or `--scope project`
 | **boards sprint / backlog** | `boards sprint show/capacity/set-capacity/set-days-off`; `boards backlog list` for the product backlog in order |
 | **boards query** | `boards query --wiql <query>` or `--saved <path-or-id>`; `boards queries` lists the saved ones |
 | **boards area / iteration** | `boards area project ...`/`boards area team ...` and `boards iteration project ...`/`boards iteration team ...` to manage paths, team assignments, and default/backlog iterations |
+| **self update** | `azdocli --version` — what you have; `check-update` — is there a newer one; `update` — install it (refuses if a package manager owns the binary, naming the command to use instead) |
 | **projects** | `azdocli projects list`; discover teams with `projects teams`, members with `projects members --team <team>`, and templates with `projects processes` |
 
 See [REFERENCE.md](REFERENCE.md) for the full command catalog with all flags and examples.
