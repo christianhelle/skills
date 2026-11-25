@@ -739,6 +739,22 @@ azdocli boards work-item create bug --title "Fix login issue"
 azdocli boards work-item create task --title "Write tests" --iteration "MyProject\Sprint 1" --area "MyProject\Team A"
 azdocli boards work-item create user-story --title "Dark mode"
 azdocli boards work-item create task --title "Write integration tests" --parent 1234
+
+# Scrum backlog item with acceptance criteria, tags, priority and an attached spec
+azdocli boards work-item create pbi --title "Sign up with email" \
+  --description "Short summary for humans" \
+  --acceptance-criteria-file criteria.md \
+  --tag backend --tag auth --priority 2 \
+  --attachment spec.md
+
+# Any field by reference name, for fields without a flag of their own
+azdocli boards work-item create pbi --title "Sign up" --field Microsoft.VSTS.Common.BusinessValue=50
+
+# Capture the new work item's ID in a script
+azdocli boards work-item create task --title "Write tests" -o json | jq .id
+```
+
+`--effort` picks the field the type really has: Effort in Scrum, Story Points in Agile, Size in CMMI. A type with none of them is refused, so use `--field` there.
 ```
 
 ### `azdocli boards work-item update`
