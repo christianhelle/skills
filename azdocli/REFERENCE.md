@@ -32,7 +32,7 @@ Remove stored credentials and config.
 | `-o, --output <FMT>` | `text` (default), `json`, `yaml`, `markdown`. Before or after the subcommand. Non-text formats omit progress messages so output can be piped; errors still go to stderr |
 | `--no-update-check` | Disable the daily update notice (or set env `AZDOCLI_NO_UPDATE_CHECK`) |
 
-Non-text formats are supported by: `repos list/show`, `repos pr list/show`, `pipelines list/show`, `pipelines runs list`, `boards work-item list/show`, `boards query`. Other commands accept only `text`.
+Non-text formats are supported by: `repos list/show`, `repos pr list/show`, `pipelines list/show`, `pipelines runs list`, `boards work-item list/show/create/update`, `boards work-item attachment list`, `boards work-item link list/add/remove`, `boards work-item history`, `boards work-item move`, `boards query`, `boards queries`, `boards backlog list`, `boards sprint show/capacity/set-capacity/set-days-off`. Other commands accept only `text`.
 
 ```bash
 azdocli repos list -o json | jq -r '.[].name'
