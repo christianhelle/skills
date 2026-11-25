@@ -692,6 +692,8 @@ azdocli boards work-item show --id 123
 azdocli boards work-item show --id 123 --web
 ```
 
+The details include the assignee, iteration, area, tags, effort, the three task hour fields, and the acceptance criteria when the item has one.
+
 ### `azdocli boards work-item create`
 
 Create a new work item. The type is a positional argument.
