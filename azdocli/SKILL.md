@@ -113,18 +113,44 @@ azdocli repos pr reactivate --repo "$REPO" --id 123
 
 > azdocli can create, update, review, discuss, and merge PRs — most edits no longer require the Azure DevOps web UI.
 
-## Work item planning paths
+## Work items
 
-Set iteration and area paths when creating or updating work items:
+Create a work item of any type — short aliases (`bug`, `task`, `user-story`, `feature`, `epic`, `pbi`, `issue`, `impediment`, `requirement`, `test-case`) or any name from `boards work-item types`:
 
 ```bash
-azdocli boards work-item create task --title "Write tests" \
-  --iteration "MyProject\Sprint 1" --area "MyProject\Team A"
-azdocli boards work-item update --id 123 \
-  --iteration "MyProject\Sprint 1" --area "MyProject\Team A"
+azdocli boards work-item create pbi --title "Sign up with email" \
+  --description "Short summary" --acceptance-criteria-file criteria.md \
+  --tag backend --tag auth --priority 2 --attachment spec.md
+
+# A backlog item with its tasks, in one go; the tasks share its sprint and area
+azdocli boards work-item create pbi --title "Sign up" --iteration "@current" --task "Write tests" --task "Implement"
+
+# Set any field by reference name
+azdocli boards work-item create pbi --title "Sign up" --field Microsoft.VSTS.Common.BusinessValue=50
 ```
 
-`--iteration` sets `System.IterationPath`; `--area` sets `System.AreaPath`.
+Update keeps existing tags, so `--remove-tag` swaps one for another. `--id` takes several IDs to make the same change on each:
+
+```bash
+azdocli boards work-item update --id 123 --tag ready --remove-tag needs-review
+azdocli boards work-item update --id 123,124,125 --iteration "@current" --tag sprint-12
+azdocli boards work-item update --id 123 --parent 456     # move to another feature
+```
+
+Sprint planning flags on create and update: `--assigned-to <user|@me>`, `--iteration "@current"` (plus `--team` to say whose sprint that is), `--effort` for Effort / Story Points / Size, and `--original-estimate`, `--remaining-work`, `--completed-work` in hours.
+
+Iteration and area paths work on create and update alike: `--iteration` sets `System.IterationPath`, `--area` sets `System.AreaPath`.
+
+Other work item commands:
+
+```bash
+azdocli boards work-item states pbi                 # the states a type moves through
+azdocli boards work-item history --id 123 --field State --top 5
+azdocli boards work-item attachment list --id 123
+azdocli boards work-item attachment download --id 123 --dir ./specs
+azdocli boards work-item link list --id 123
+azdocli boards work-item link add --id 123 --type predecessor --target 124,125
+```
 
 Manage the paths themselves, and which ones a team uses, with `boards area` and `boards iteration`:
 
