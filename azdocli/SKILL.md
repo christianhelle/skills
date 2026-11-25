@@ -152,6 +152,40 @@ azdocli boards work-item link list --id 123
 azdocli boards work-item link add --id 123 --type predecessor --target 124,125
 ```
 
+## Sprints & backlog
+
+```bash
+# How the current sprint is going: work items by state, with effort and remaining work
+azdocli boards sprint show
+azdocli boards sprint show --team "Web Team" -o json
+
+# Capacity left per member for the rest of the sprint
+azdocli boards sprint capacity
+
+# Plan capacity: hours a day, days off
+azdocli boards sprint set-capacity --member "@me" --per-day 6 --activity Development --day-off 2026-11-24
+azdocli boards sprint set-days-off --day-off 2026-12-24..2026-12-26
+
+# The product backlog in backlog order, then reorder it like dragging in the UI
+azdocli boards backlog list --top 10
+azdocli boards work-item move --id 42 --top
+azdocli boards work-item move --id 42 --before 17
+```
+
+`--day-off` takes a date (`2026-11-24`) or a run (`2026-11-24..2026-11-26`) and is repeatable; both setters replace what was set before.
+
+## Saved queries
+
+```bash
+azdocli boards queries                          # the project's saved queries, as a tree
+azdocli boards query --saved "Shared Queries/Active Bugs"
+azdocli boards query --saved 7b09e90a-11fd-443b-9526-6e15a73ff4f7 --limit 20
+```
+
+`--wiql` and `--saved` are mutually exclusive. Only flat saved queries can be run; folders and tree or one-hop queries are refused.
+
+## Area & iteration paths
+
 Manage the paths themselves, and which ones a team uses, with `boards area` and `boards iteration`:
 
 ```bash
