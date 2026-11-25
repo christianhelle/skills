@@ -940,6 +940,25 @@ azdocli boards work-item history --id 123 -o json
 
 Text output shortens long HTML values such as a description; JSON and YAML keep them whole.
 
+### `azdocli boards work-item move`
+
+Reorder a work item in a team's product backlog, like dragging it in the web UI. Exactly one placement is required, and the item's new position is reported afterwards.
+
+| Flag | Required | Description |
+|------|----------|-------------|
+| `-i, --id <ID>` | Yes | Work item ID to move |
+| `--top` | One of | Put the item at the top of the backlog |
+| `--before <ID>` | One of | Put the item directly above this work item |
+| `--after <ID>` | One of | Put the item directly below this work item |
+| `--team <NAME>` | No | Whose backlog to reorder (default: the project's default team) |
+| `-p, --project <NAME>` | No | Team project |
+
+```bash
+azdocli boards work-item move --id 42 --top
+azdocli boards work-item move --id 42 --before 17
+azdocli boards work-item move --id 42 --after 17 --team "Web Team"
+```
+
 ### `azdocli boards query`
 
 Run a WIQL query and list the work items it returns.
