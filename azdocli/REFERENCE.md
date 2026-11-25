@@ -44,7 +44,8 @@ azdocli repos pr list --output markdown
 Check for a newer release, or download it (SHA-256 verified) and replace the running binary. Installs from Cargo, Snap, Homebrew or Chocolatey must update via that package manager.
 
 ```bash
-azdocli logout
+azdocli check-update   # is there a newer release?
+azdocli update         # install it, replacing the running binary
 ```
 
 ### `azdocli project [PROJECT_NAME]`
