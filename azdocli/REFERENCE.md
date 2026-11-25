@@ -965,14 +965,35 @@ Run a WIQL query and list the work items it returns.
 
 | Flag | Required | Default | Description |
 |------|----------|---------|-------------|
-| `-w, --wiql <QUERY>` | Yes | | WIQL query |
+| `-w, --wiql <QUERY>` | One of | WIQL query |
+| `--saved <PATH_OR_ID>` | One of | Run a saved query instead, by path (case-insensitive) or by id |
 | `-p, --project <NAME>` | No | default | Team project |
 | `--limit <N>` | No | `50` | Maximum number of work items to return |
+
+Exactly one of `--wiql` and `--saved` is required. Only flat queries can be run with `--saved`; a folder, or a tree or one-hop query, is refused with a message saying so.
 
 ```bash
 azdocli boards query --wiql "SELECT [System.Id] FROM WorkItems WHERE [System.State] = 'Active'"
 azdocli boards query --wiql "SELECT [System.Id] FROM WorkItems" --limit 10
+azdocli boards query --saved "Shared Queries/Active Bugs"
+azdocli boards query --saved 7b09e90a-11fd-443b-9526-6e15a73ff4f7 --limit 20
 ```
+
+### `azdocli boards queries`
+
+List the project's saved queries as a tree. Folders are marked, and each query shows its path, kind and id.
+
+| Flag | Required | Default | Description |
+|------|----------|---------|-------------|
+| `-p, --project <NAME>` | No | default | Team project |
+| `--depth <N>` | No | `2` | Levels of folders to list below the root folders (1 or 2) |
+
+```bash
+azdocli boards queries
+azdocli boards queries --depth 1
+```
+
+At most two folder levels are listed per call.
 
 ### `azdocli boards area`
 
