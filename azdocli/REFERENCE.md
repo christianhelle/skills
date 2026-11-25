@@ -884,6 +884,41 @@ azdocli boards work-item attachment download --id 123 --name spec.md --dir ./spe
 
 A download never overwrites an existing file; remove it or pick another `--dir`. Attachment names are reduced to their last path component, so a name like `../../x` cannot write outside `--dir`. `download` is `text` only.
 
+### `azdocli boards work-item link`
+
+List, add and remove the links between work items.
+
+| Subcommand | Flags | Description |
+|------------|-------|-------------|
+| `list` | `-i, --id <ID>`, `-p, --project <NAME>` | List the linked items with their type, state and title |
+| `add` | `-i, --id <ID>`, `--type <TYPE>` (required), `--target <ID>` (required, repeatable or comma-separated), `--comment <TEXT>`, `-p, --project <NAME>` | Link the item to the targets |
+| `remove` | `-i, --id <ID>`, `--target <ID>` (required, repeatable or comma-separated), `--type <TYPE>`, `-p, --project <NAME>` | Remove the links, of one type only if `--type` is given |
+
+Link types, seen from the work item the links are on:
+
+| `--type` | The target is... |
+|----------|------------------|
+| `parent` | the work item this one belongs to |
+| `child` | a work item that belongs to this one |
+| `related` | just related |
+| `predecessor` | done before this one starts |
+| `successor` | waiting for this one |
+| `duplicate` | a duplicate of this one |
+| `duplicate-of` | the original this one duplicates |
+
+```bash
+azdocli boards work-item link list --id 123
+
+# This item can only start once 124 and 125 are done
+azdocli boards work-item link add --id 123 --type predecessor --target 124,125 --comment "API first"
+
+# Remove the dependency on 125, or every link to 200 whatever its type
+azdocli boards work-item link remove --id 123 --target 125 --type predecessor
+azdocli boards work-item link remove --id 123 --target 200
+```
+
+Linking an item to itself is refused, and so is removing a link that does not exist. Attachments, hyperlinks and links to commits or builds are not listed.
+
 ### `azdocli boards query`
 
 Run a WIQL query and list the work items it returns.
