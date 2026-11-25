@@ -60,6 +60,8 @@ azdocli project MyProject   # set default
 azdocli project             # view current default
 ```
 
+The default project survives logging in again; `azdocli logout` clears it along with the credentials.
+
 ## Repos
 
 ### `azdocli repos create`
