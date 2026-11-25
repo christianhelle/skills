@@ -716,8 +716,23 @@ Any other name is used as given, so the types of a Scrum, CMMI or custom process
 | `-t, --title <TITLE>` | Yes | Work item title |
 | `-p, --project <NAME>` | No | Team project |
 | `--parent <ID>` | No | ID of a parent work item |
-| `--iteration <PATH>` | No | Iteration path (`System.IterationPath`), e.g. `MyProject\Sprint 1` |
+| `--task <TITLE>` | No | Repeatable; creates a child task of the new item, in the same iteration and area |
+| `--iteration <PATH>` | No | Iteration path (`System.IterationPath`), e.g. `MyProject\Sprint 1`, or `@current` for the team's current sprint |
 | `--area <PATH>` | No | Area path (`System.AreaPath`), e.g. `MyProject\Team A` |
+| `--team <NAME>` | No | Team whose current sprint `@current` means (default: the project's default team) |
+| `--assigned-to <USER>` | No | Assign to a user; email or `@me`. `""` leaves it unassigned |
+| `--effort <POINTS>` | No | Size of the item: sets Effort (Scrum), Story Points (Agile) or Size (CMMI), whichever the type has |
+| `--original-estimate <HOURS>` | No | Hours a task was first estimated to take |
+| `--remaining-work <HOURS>` | No | Hours of work left |
+| `--completed-work <HOURS>` | No | Hours of work done |
+| `--description <DESC>` | No | Description (HTML or plain text); conflicts with `--description-file` |
+| `--description-file <PATH>` | No | Read the description from a file |
+| `--acceptance-criteria <TEXT>` | No | Acceptance criteria; conflicts with `--acceptance-criteria-file` |
+| `--acceptance-criteria-file <PATH>` | No | Read the acceptance criteria from a file |
+| `--tag <TAG>` | No | Repeatable or comma-separated; adds tags |
+| `--priority <N>` | No | Priority (1-4) |
+| `--field <REF=VALUE>` | No | Any field by reference name, e.g. `Microsoft.VSTS.Common.BusinessValue=50`; repeatable |
+| `--attachment <PATH>` | No | Repeatable; uploads the file and attaches it |
 
 ```bash
 azdocli boards work-item create bug --title "Fix login issue"
