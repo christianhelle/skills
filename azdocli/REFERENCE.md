@@ -919,6 +919,27 @@ azdocli boards work-item link remove --id 123 --target 200
 
 Linking an item to itself is refused, and so is removing a link that does not exist. Attachments, hyperlinks and links to commits or builds are not listed.
 
+### `azdocli boards work-item history`
+
+Show who changed a work item's fields, and when. Updates are listed newest first, each with its revision, timestamp, author and every changed field as `old → new`, plus added and removed links. Fields that change on every revision (`System.Rev`, `System.ChangedDate` and so on) are left out.
+
+| Flag | Required | Description |
+|------|----------|-------------|
+| `-i, --id <ID>` | Yes | Work item ID (numeric) |
+| `-p, --project <NAME>` | No | Team project |
+| `--field <NAME>` | No | Only show changes to this field; repeatable |
+| `--top <N>` | No | Show only the newest N updates |
+
+`--field` takes a reference name (`Microsoft.VSTS.Scheduling.RemainingWork`), its last part (`RemainingWork`) or its readable name (`Remaining Work`), ignoring case.
+
+```bash
+azdocli boards work-item history --id 123
+azdocli boards work-item history --id 123 --field State --field RemainingWork --top 5
+azdocli boards work-item history --id 123 -o json
+```
+
+Text output shortens long HTML values such as a description; JSON and YAML keep them whole.
+
 ### `azdocli boards query`
 
 Run a WIQL query and list the work items it returns.
