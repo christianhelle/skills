@@ -694,7 +694,7 @@ azdocli boards work-item show --id 123 --web
 
 ### `azdocli boards work-item create`
 
-Create a new work item. Subcommand selects the type.
+Create a new work item. The type is a positional argument.
 
 | Subcommand | Description |
 |------------|-------------|
