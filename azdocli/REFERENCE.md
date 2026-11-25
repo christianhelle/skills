@@ -48,6 +48,32 @@ azdocli check-update   # is there a newer release?
 azdocli update         # install it, replacing the running binary
 ```
 
+`check-update` prints the version, or says you are up to date. `update` downloads the archive for your platform, checks it against GitHub's SHA-256 digest, and swaps the binary in place; it reports either the version it installed or that you were already current. An asset without a digest is refused rather than installed unverified.
+
+**azdocli also checks on its own.** Once a day, after any other command, it asks GitHub whether there is a newer release and mentions it on stderr:
+
+```
+azdocli 0.9.0 is available (you have 0.8.0). Run `azdocli update` to install it.
+```
+
+That notice is skipped when stderr is not a terminal, when `--output` is not `text`, and for `check-update`/`update`/no command at all. So a script or a piped `-o json` run is never slowed or polluted by it. Turn it off with `--no-update-check` or `AZDOCLI_NO_UPDATE_CHECK=1`.
+
+The answer is cached at `<cache dir>/azdocli/update-check.json` (e.g. `~/.cache/azdocli/` on Linux, `~/Library/Caches/azdocli/` on macOS, `%LOCALAPPDATA%\azdocli\cache\` on Windows) for 24 hours, so the unasked check costs nothing on most runs. A failed check is cached too, so GitHub being down or rate-limiting does not slow every command; the previous answer stands.
+
+> **When azdocli updates itself, and when it refuses.** `azdocli update` replaces the running binary only for a manual or script install. If a package manager put azdocli there, it says which one and refuses, because that package manager owns the file:
+
+| Installed by | Location it looks for | `update` says |
+|---|---|---|
+| Cargo | `$CARGO_HOME/bin` or `~/.cargo/bin` | `cargo install azdocli` |
+| Snap | `/snap/...` | `snap refresh azdocli` |
+| Homebrew | `/Cellar/` or `/Homebrew/` | `brew upgrade azdocli` |
+| Chocolatey | `/chocolatey/` | `choco upgrade azdocli` |
+| WinGet | `/Microsoft/WinGet/` | `winget upgrade ChristianHelle.AzureDevOpsCLI` |
+
+So when the daily notice appears, offer the matching command rather than assuming `azdocli update` will work — and if the install method is unknown, `azdocli update` is the right first try, since it tells you which package manager to use if it cannot do the job itself.
+
+The download is staged next to the running binary and then swapped in, so the update never crosses file systems and a half-written binary is never left in place. Linux musl builds and other targets without a published archive are refused with a pointer to the release page.
+
 ### `azdocli project [PROJECT_NAME]`
 
 Set or view the default project (persisted in user config).
