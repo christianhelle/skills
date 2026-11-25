@@ -1,6 +1,6 @@
 ---
 name: azdocli
-description: Interact with Azure DevOps via azdocli for repository browsing, PRs and linked work items, pipelines and runs, classic releases, Azure Artifacts feeds and Universal Packages, work items, area and iteration paths, projects, teams, and processes. Use when managing repositories, listing my pull requests, queueing or inspecting pipeline runs, releasing a specific build, downloading or publishing Universal Packages, querying or commenting on work items, managing sprints/iterations or area paths, discovering teams or process templates, or creating pull requests.
+description: Interact with Azure DevOps via azdocli for repository browsing, PRs and linked work items, pipelines and runs, classic releases, Azure Artifacts feeds and Universal Packages, work items, area and iteration paths, sprints and backlogs, saved queries, projects, teams, and processes. Use when managing repositories, listing my pull requests, queueing or inspecting pipeline runs, releasing a specific build, downloading or publishing Universal Packages, creating or updating work items and their tags, links, attachments, acceptance criteria or history, planning a sprint, sizing or estimating work, reordering a backlog, running a saved query, managing sprints/iterations or area paths, discovering teams or process templates, or creating pull requests.
 ---
 
 # azdocli
