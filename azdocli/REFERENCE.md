@@ -833,6 +833,25 @@ azdocli boards work-item types
 azdocli boards work-item types --project MyProject
 ```
 
+### `azdocli boards work-item states`
+
+List the states a work item type moves through, with the category of each (for example `Proposed` or `InProgress`). The type takes the same aliases as `create`.
+
+| Arg | Required | Description |
+|-----|----------|-------------|
+| `<WORK_ITEM_TYPE>` | Yes | `pbi`, `bug`, or any type name |
+
+| Flag | Required | Description |
+|------|----------|-------------|
+| `-p, --project <NAME>` | No | Team project |
+
+```bash
+azdocli boards work-item states pbi     # New, Approved, Committed, Done, Removed in Scrum
+azdocli boards work-item states bug
+```
+
+An unknown type is reported as not found. `text` output only.
+
 ### `azdocli boards work-item comment`
 
 Read or add comments on a work item.
