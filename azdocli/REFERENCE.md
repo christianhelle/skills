@@ -696,13 +696,20 @@ azdocli boards work-item show --id 123 --web
 
 Create a new work item. The type is a positional argument.
 
-| Subcommand | Description |
-|------------|-------------|
+| Type | Resolves to |
+|------|-------------|
 | `bug` | Bug |
 | `task` | Task |
 | `user-story` | User Story |
 | `feature` | Feature |
 | `epic` | Epic |
+| `pbi`, `product-backlog-item` | Product Backlog Item |
+| `issue` | Issue |
+| `impediment` | Impediment |
+| `requirement` | Requirement |
+| `test-case` | Test Case |
+
+Any other name is used as given, so the types of a Scrum, CMMI or custom process work too — `boards work-item types` lists them.
 
 | Flag | Required | Description |
 |------|----------|-------------|
