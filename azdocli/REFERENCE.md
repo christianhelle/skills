@@ -995,6 +995,21 @@ azdocli boards queries --depth 1
 
 At most two folder levels are listed per call.
 
+### `azdocli boards backlog`
+
+List a team's product backlog in backlog order: the product backlog item, user story or requirement level of the process. Each row shows its position, effort, assignee and title. Finished items are left out.
+
+| Flag | Required | Description |
+|------|----------|-------------|
+| `-p, --project <NAME>` | No | Team project |
+| `--team <NAME>` | No | Whose backlog to list (default: the project's default team) |
+| `--top <N>` | No | Only list the first N items |
+
+```bash
+azdocli boards backlog list --top 10
+azdocli boards backlog list --team "Web Team" -o json
+```
+
 ### `azdocli boards area`
 
 Manage a project's area paths and the areas each team owns. `--path` accepts the absolute form (`\MyProject\Area\Team A`), the work-item form (`MyProject\Team A`), or a path relative to the project root (`Team A`). All commands take `-p, --project`.
