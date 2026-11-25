@@ -244,7 +244,9 @@ Feeds are organization-scoped by default; pass `--project` (or `--scope project`
 | **pipelines** | `pipelines list/show/run` by ID or name; `pipelines runs list/show/logs`, `runs artifact list`, `runs tag list`; `folder list`; `variable list`; inspect `variable-group` and `service-connection` resources |
 | **releases** | `releases definitions`, `list`, `show`, and `create --definition-id <id> --build-id <id>` for classic release pipelines |
 | **artifacts** | `artifacts feeds list`; `packages list/versions`; `universal download/publish` |
-| **boards work-item** | `azdocli boards work-item list` (mine by default; `--assigned-to <who>` or `--all`); create child items with `--parent`; set `--iteration` and `--area` paths on create or update; run `boards query --wiql <query>`; list types or read/add comments with `work-item types` and `work-item comment` |
+| **boards work-item** | `list` (mine by default; `--assigned-to <who>` or `--all`), `show`, `create <type>`, `update` (several IDs at once), `delete`, `types`, `states`, `comment`, `attachment list/download`, `link list/add/remove`, `history`, `move` |
+| **boards sprint / backlog** | `boards sprint show/capacity/set-capacity/set-days-off`; `boards backlog list` for the product backlog in order |
+| **boards query** | `boards query --wiql <query>` or `--saved <path-or-id>`; `boards queries` lists the saved ones |
 | **boards area / iteration** | `boards area project ...`/`boards area team ...` and `boards iteration project ...`/`boards iteration team ...` to manage paths, team assignments, and default/backlog iterations |
 | **projects** | `azdocli projects list`; discover teams with `projects teams`, members with `projects members --team <team>`, and templates with `projects processes` |
 
