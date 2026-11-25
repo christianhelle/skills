@@ -24,6 +24,26 @@ Verify installation with `azdocli --version`.
 
 Add `-o json|yaml|markdown` to supported commands (e.g. `repos list`, `repos pr list`, `boards query`) for pipe-friendly output.
 
+### Keeping azdocli up to date
+
+azdocli checks GitHub for a newer release once a day, after any other command, and says so on stderr:
+
+```
+azdocli 0.9.0 is available (you have 0.8.0). Run `azdocli update` to install it.
+```
+
+**When you see that notice, act on it rather than ignoring it** — it means the binary is older than the release this skill documents, so the flag you want may not exist yet:
+
+1. Run `azdocli update`. It downloads your platform's archive, verifies it against GitHub's SHA-256 digest, and swaps the binary in place.
+2. If it refuses because a package manager installed azdocli, run the command it names instead: `cargo install azdocli`, `snap refresh azdocli`, `brew upgrade azdocli`, `choco upgrade azdocli`, or `winget upgrade ChristianHelle.AzureDevOpsCLI`.
+3. Confirm with `azdocli --version`, then carry on with the original task.
+
+Update before starting the work, not midway through it: `azdocli update` replaces the running binary, so the next invocation is the new version and its output may differ from what earlier commands in the same sequence produced. Ask the user first if they are in the middle of a long job.
+
+Check on demand with `azdocli check-update` (it prints the version, or that you are current). Turn the daily notice off with `--no-update-check` or `AZDOCLI_NO_UPDATE_CHECK=1`.
+
+The notice only appears when stderr is a terminal and `--output` is `text`, so it never shows up in a piped or `-o json` run — a script that needs a version gate should compare `azdocli --version` itself.
+
 ### Login & config
 
 ```bash
