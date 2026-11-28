@@ -70,10 +70,20 @@ trap 'rm -rf "$TEMP_DIR"' EXIT
 ZIP_PATH="${TEMP_DIR}/archive.zip"
 
 echo "Downloading archive ..." >&2
-curl -sL -o "$ZIP_PATH" "$ARCHIVE_URL"
+DL_CODE=$(curl -sL -o "$ZIP_PATH" -w "%{http_code}" "$ARCHIVE_URL") || {
+  echo "Error: download failed for '${TAG}'." >&2
+  exit 1
+}
+if [ "$DL_CODE" != "200" ] || [ ! -s "$ZIP_PATH" ]; then
+  echo "Error: '${TAG}' is not a valid tag or branch in ${REPO} (HTTP ${DL_CODE})." >&2
+  exit 1
+fi
 
 echo "Extracting ..." >&2
-unzip -q "$ZIP_PATH" -d "$TEMP_DIR"
+unzip -q "$ZIP_PATH" -d "$TEMP_DIR" || {
+  echo "Error: could not extract the downloaded archive for '${TAG}'." >&2
+  exit 1
+}
 
 # The extracted root is named skills-<tag> or skills-<commit>
 EXTRACTED=$(find "$TEMP_DIR" -maxdepth 1 -type d -name 'skills-*' | head -1)
