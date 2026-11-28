@@ -12,6 +12,7 @@ Skills are directories containing a `SKILL.md` file that instructs an agent on d
 | [council](./council) | Run a council of adversarial AI reviewers over a plan, diff, text, or two branches, ending in one ranked verdict |
 | [karpathy](./karpathy) | Behavioral guidelines to reduce common LLM coding mistakes — think before coding, simplicity first, surgical changes, goal-driven execution |
 | [nano-commits](./nano-commits) | Autonomous nano-commit workflow — slice work into the smallest independently-testable logical groups |
+| [review](./review) | Read-only review of the committed branch range against origin/main, written to `review-results.md` with a MERGE WORTHY verdict |
 | [tdd](./tdd) | Test-driven development — red-green-refactor loop, seam selection, and anti-pattern avoidance |
 | [tigerstyle](./tigerstyle) | Apply TigerStyle principles to software design, implementation, refactoring, and review |
 | [worktree-isolation](./worktree-isolation) | Do work in an isolated git worktree, leaving the main checkout untouched |
