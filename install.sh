@@ -258,7 +258,7 @@ if ! $WHATIF && ! $FORCE; then
       if [ -d "${dest}/${name}" ]; then
         # Avoid duplicates
         already=false
-        for e in "${EXISTING[@]}"; do
+        for e in "${EXISTING[@]+"${EXISTING[@]}"}"; do
           if [ "$e" = "$name" ]; then already=true; break; fi
         done
         if ! $already; then
