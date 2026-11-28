@@ -31,7 +31,7 @@ Build `subject.md` first. Empty subject: stop with an error.
 | Inline text | the text | `text` |
 | Compare A vs B | layout below | `compare` |
 
-- Diff: warn if `git status --porcelain` is non-empty (uncommitted work is excluded). Offer to save `git diff` to a `.diff` file to include it.
+- Diff: warn if `git status --porcelain` is non-empty (uncommitted work is excluded). Offer to save `git diff HEAD` (staged and unstaged) to a `.diff` file to include it; untracked files stay out unless the user `git add -N`s them first.
 - Compare: `base=$(git merge-base A B)` unless the user gives one. Use two-dot `git diff base..A` and `base..B`. If `git diff --quiet A B` (trees equal) or both diffs are empty: write a tie verdict, call no models, stop.
 - User may override kind.
 - Warn if subject > ~200KB.
