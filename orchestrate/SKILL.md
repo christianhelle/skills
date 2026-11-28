@@ -133,6 +133,9 @@ Never commit partial work.
 
 ### Review phase
 
+First delete `<repo root>/review-results.md` if it exists, so a report left by an
+earlier review can't pass as this one.
+
 Run the review in a **subagent with a fresh context**, so it doesn't inherit the
 implementer's assumptions.
 
