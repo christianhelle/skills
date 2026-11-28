@@ -59,7 +59,7 @@ Branch B: B <desc>
 - N members, default 6, min 2, max 8. Reject N < 2 before any call. Seat `i` (0-based) uses `references/roles/<ii>-*.md` in order, `ii` two digits.
 - Role name = first line of the role file, leading `# ` stripped (e.g. `Hardener`).
 - Pair seat `i` with `i XOR 1`: 00↔01, 02↔03, 04↔05, 06↔07. If the partner ≥ N, no pair (odd council).
-- Roles subset: pairs follow list position, so keep natural pairs adjacent.
+- Roles subset: keep natural pairs (role file `ii` XOR 1). A selected role whose natural opposite is not selected has no pair and gets the `nopair` template.
 
 | Seat | Role | Pair |
 |---|---|---|
