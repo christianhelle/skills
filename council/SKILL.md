@@ -59,7 +59,7 @@ Branch B: B <desc>
 - N members, default 6, max 8. Seat `i` (0-based) uses `references/roles/<ii>-*.md` in order, `ii` two digits.
 - Role name = first line of the role file, leading `# ` stripped (e.g. `Hardener`).
 - Pair seat `i` with `i XOR 1`: 00↔01, 02↔03, 04↔05, 06↔07. If the partner ≥ N, no pair (odd council).
-- `--roles` (subset): pairs follow list position, so keep natural pairs adjacent.
+- Roles subset: pairs follow list position, so keep natural pairs adjacent.
 
 | Seat | Role | Pair |
 |---|---|---|
@@ -160,7 +160,7 @@ council.md
 - `manifest.tsv` columns: `seat role model round1_status round1_verdict round2_status round2_verdict`. Status `ok` | `failed:<reason>`; verdict `-` if no `VERDICT:` line.
 - `council.md`: index linking every file above, with the verdict at top.
 - Suggest adding `.council/` to `.gitignore`.
-- Dry run: write composed round-1 prompts to `prompts/`, call no models, write manifest and index.
+- Dry run: write composed round-1 prompts to `round1/<ii>-<roleid>.prompt.md`, call no models, write manifest and index.
 
 ## Verdicts
 
