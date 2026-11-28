@@ -223,18 +223,24 @@ if [ "${#SKILLS[@]}" -gt 0 ]; then
   UNKNOWN=()
   FILTERED=()
   FILTERED_DESCS=()
+  # Report requested names that are not in the archive
+  for valid in "${SKILLS[@]}"; do
+    found=false
+    for i in "${!ALL_SKILLS[@]}"; do
+      if [ "${ALL_SKILLS[$i]}" = "$valid" ]; then found=true; break; fi
+    done
+    if ! $found; then UNKNOWN+=("$valid"); fi
+  done
+  # Keep archive order for the skills that were requested
   for i in "${!ALL_SKILLS[@]}"; do
     s="${ALL_SKILLS[$i]}"
-    found=false
     for valid in "${SKILLS[@]}"; do
-      if [ "$s" = "$valid" ]; then found=true; break; fi
+      if [ "$s" = "$valid" ]; then
+        FILTERED+=("$s")
+        FILTERED_DESCS+=("${SKILL_DESCS[$i]:-}")
+        break
+      fi
     done
-    if $found; then
-      FILTERED+=("$s")
-      FILTERED_DESCS+=("${SKILL_DESCS[$i]:-}")
-    else
-      UNKNOWN+=("$s")
-    fi
   done
   if [ "${#UNKNOWN[@]}" -gt 0 ]; then
     echo "Unknown skill name(s): ${UNKNOWN[*]}" >&2
