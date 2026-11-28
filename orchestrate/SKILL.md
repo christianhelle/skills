@@ -112,9 +112,10 @@ Commit discipline:
 
 1. Run `git status --porcelain=v1 --untracked-files=all` and drop the
    `review-results.md` line.
-2. If anything is left, stage those paths explicitly, then run
-   `git reset -q HEAD -- review-results.md`.
-3. If `git diff --cached --quiet` reports staged changes, commit with one of:
+2. If anything is left, stage those paths explicitly.
+3. Always run `git reset -q HEAD -- review-results.md`, even when nothing else
+   was staged.
+4. If `git diff --cached --quiet` reports staged changes, commit with one of:
    - `Commit remaining implement work` (after implement)
    - `Commit remaining fixes from review round <i>` (after fix)
 
