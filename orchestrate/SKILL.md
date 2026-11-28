@@ -152,6 +152,8 @@ Then check the result yourself. Don't trust the subagent's summary.
    - its last line is `**MERGE WORTHY: YES**` or `**MERGE WORTHY: NO**`
    - its `HEAD SHA` equals the current `git rev-parse HEAD`
 3. If it is missing, stale or malformed, treat it as `operational_failure`.
+   Do the same when the subagent's reply has no `Outcome:` line, or one that
+   isn't `merge_worthy`, `rejected` or `operational_failure`.
 4. Classify:
    - **YES**: `merge_worthy`
    - **NO** with outcome `operational_failure` (preflight, fetch, or the review
