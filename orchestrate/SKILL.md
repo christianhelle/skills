@@ -43,6 +43,9 @@ All of these must hold, or stop with status `operational_failure`:
 - the directory is inside a Git repo
 - HEAD is on a named branch, not detached
 - the branch is not `main`
+- the worktree and index are clean (`git status --porcelain=v1
+  --untracked-files=all` shows nothing except `review-results.md`), so the
+  backstop sweep only ever commits work this run made
 
 Don't fetch here. Each review fetches.
 
