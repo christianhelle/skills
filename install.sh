@@ -53,6 +53,16 @@ for cmd in curl unzip; do
   fi
 done
 
+# ---- interactivity detection ----
+# A readable /dev/tty is not proof that a human is there: CI runners and
+# agents can expose a tty that never receives input. Only prompt when stdin
+# is a real terminal.
+can_prompt() {
+  [ -t 0 ] || return 1
+  { : >/dev/tty; } 2>/dev/null || return 1
+  return 0
+}
+
 # ---- temp workspace ----
 TEMP_DIR=$(mktemp -d)
 trap 'rm -rf "$TEMP_DIR"' EXIT
@@ -139,7 +149,7 @@ fi
 #   - No --skill flags were given
 #   - Not in --whatif mode
 #   - Running in an interactive terminal
-if [ "${#SKILLS[@]}" -eq 0 ] && [ "$WHATIF" = false ] && [ -t 0 ]; then
+if [ "${#SKILLS[@]}" -eq 0 ] && [ "$WHATIF" = false ] && can_prompt; then
   echo "" >&2
   echo "  Available skills:" >&2
   echo "" >&2
@@ -161,7 +171,7 @@ if [ "${#SKILLS[@]}" -eq 0 ] && [ "$WHATIF" = false ] && [ -t 0 ]; then
   echo "  'all' to install everything, or 'none' to skip:" >&2
   printf "  > " >&2
 
-  read -r USER_INPUT </dev/tty
+  read -r USER_INPUT </dev/tty || USER_INPUT=""
 
   if [ -n "$USER_INPUT" ]; then
     # Normalize input
@@ -271,14 +281,14 @@ if ! $WHATIF && ! $FORCE; then
 
   if [ "${#EXISTING[@]}" -gt 0 ]; then
     OVERWRITE_ANSWER=""
-    if [ -r /dev/tty ]; then
+    if can_prompt; then
       if [ "${#EXISTING[@]}" -eq 1 ]; then
         printf "  '%s' already exists. Overwrite? [y/N] " "${EXISTING[0]}" >&2
       else
         printf "  %d skill(s) already exist: %s\n" "${#EXISTING[@]}" "${EXISTING[*]}" >&2
         printf "  Overwrite all? [y/N] " >&2
       fi
-      read -r OVERWRITE_ANSWER </dev/tty
+      read -r OVERWRITE_ANSWER </dev/tty || OVERWRITE_ANSWER=""
     fi
     if [ "$OVERWRITE_ANSWER" = "y" ] || [ "$OVERWRITE_ANSWER" = "Y" ]; then
       OVERWRITE=true
