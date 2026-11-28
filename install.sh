@@ -229,8 +229,8 @@ if [ "${#SKILLS[@]}" -gt 0 ]; then
   if [ "${#UNKNOWN[@]}" -gt 0 ]; then
     echo "Unknown skill name(s): ${UNKNOWN[*]}" >&2
   fi
-  ALL_SKILLS=("${FILTERED[@]}")
-  SKILL_DESCS=("${FILTERED_DESCS[@]}")
+  ALL_SKILLS=("${FILTERED[@]+"${FILTERED[@]}"}")
+  SKILL_DESCS=("${FILTERED_DESCS[@]+"${FILTERED_DESCS[@]}"}")
   if [ "${#ALL_SKILLS[@]}" -eq 0 ]; then
     echo "No matching skills to install." >&2
     exit 0
