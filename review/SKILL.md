@@ -32,6 +32,7 @@ read-only inspections or existing project checks:
   `find`, `sort`, `uniq`, `file`, `stat`
 - Git (read-only): `git status`, `git diff`, `git log`, `git show`,
   `git ls-files`, `git branch`, `git rev-parse`, `git rev-list`,
+  `git symbolic-ref` (read only, as in the preflight), `git merge-base`,
   `git ls-remote`, `git tag`, `git remote`
 - Checks: the project's own build, test and lint commands (e.g. `zig build`,
   `zig test`, `cargo test`, `npm test`, `dotnet build`). Run formatters only in
