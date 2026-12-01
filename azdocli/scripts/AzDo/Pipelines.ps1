@@ -105,7 +105,7 @@ function Show-AzDoPipeline {
     Equivalent of: azdocli pipelines show
     #>
     [CmdletBinding()]
-    param([ValidateRange(1, 2147483647)] [int] $Id, [string] $Name, [string] $FolderPath, [string] $Project, [switch] $Web)
+    param([ValidateRange(1, 2147483647)] [int] $Id, [string] $Name, [string] $FolderPath, [string] $Project, [Alias('Open')] [switch] $Web)
     if (-not $Id -and -not $Name) { throw 'Either -Id or -Name is required' }
     $proj = Resolve-AzDoProject $Project
     if (-not $Id) { $Id = Resolve-PipelinesDefinitionInternal $proj $Name $FolderPath }
@@ -121,7 +121,7 @@ function Start-AzDoPipeline {
     [CmdletBinding()]
     param(
         [ValidateRange(1, 2147483647)] [int] $Id, [string] $Name, [string] $FolderPath, [string] $Project,
-        [string] $Branch, [string] $CommitId, [string[]] $Variables, [string[]] $Parameters, [switch] $Web
+        [string] $Branch, [string] $CommitId, [string[]] $Variables, [string[]] $Parameters, [Alias('Open')] [switch] $Web
     )
     if (-not $Id -and -not $Name) { throw 'Either -Id or -Name is required' }
     $variableMap = ConvertFrom-PipelinesAssignmentInternal $Variables variable
@@ -190,7 +190,7 @@ function Show-AzDoPipelineRun {
     Equivalent of: azdocli pipelines runs show
     #>
     [CmdletBinding()]
-    param([Parameter(Mandatory)] [ValidateRange(1, 2147483647)] [int] $Id, [string] $Project, [switch] $Web)
+    param([Parameter(Mandatory)] [ValidateRange(1, 2147483647)] [int] $Id, [string] $Project, [Alias('Open')] [switch] $Web)
     $proj = Resolve-AzDoProject $Project
     $run = Invoke-AzDoRequest -Path ((ConvertTo-AzDoSegment $proj) + "/_apis/build/builds/$Id") -ApiVersion $script:PipelinesApiVersion
     if ($Web) { return Open-PipelinesWebInternal $run }
@@ -250,10 +250,10 @@ function Get-AzDoPipelineFolder {
     Equivalent of: azdocli pipelines folders list
     #>
     [CmdletBinding()]
-    param([string] $Path = '\', [ValidateSet('NameAsc', 'NameDesc', 'None')] [string] $QueryOrder, [string] $Project)
+    param([string] $Path = '\', [ValidateSet('Asc', 'Desc', 'None')] [string] $QueryOrder, [string] $Project)
     $proj = Resolve-AzDoProject $Project
     $query = [ordered]@{}
-    if ($QueryOrder) { $query.queryOrder = @{ NameAsc = 'folderNameAscending'; NameDesc = 'folderNameDescending'; None = 'none' }[$QueryOrder] }
+    if ($QueryOrder) { $query.queryOrder = @{ Asc = 'folderAscending'; Desc = 'folderDescending'; None = 'none' }[$QueryOrder] }
     $folder = ConvertTo-PipelinesFolderInternal $Path
     Invoke-PipelinesPagedInternal -Path ((ConvertTo-AzDoSegment $proj) + '/_apis/build/folders/' + (ConvertTo-AzDoSegment $folder)) -Query $query
 }
@@ -263,7 +263,7 @@ function Get-AzDoPipelineVariable {
     Equivalent of: azdocli pipelines variables list
     #>
     [CmdletBinding()]
-    param([ValidateRange(1, 2147483647)] [int] $Id, [string] $Name, [string] $Project)
+    param([Alias('PipelineId')] [ValidateRange(1, 2147483647)] [int] $Id, [Alias('PipelineName')] [string] $Name, [string] $Project)
     if (-not $Id -and -not $Name) { throw 'Either -Id or -Name is required' }
     $proj = Resolve-AzDoProject $Project
     if (-not $Id) { $Id = Resolve-PipelinesDefinitionInternal $proj $Name $null '-Id' }
@@ -292,9 +292,9 @@ function Get-AzDoVariableGroup {
     #>
     [CmdletBinding()]
     param(
-        [string] $GroupName, [ValidateRange(1, 2147483647)] [int] $Top,
-        [ValidateSet('IdAsc', 'IdDesc')] [string] $QueryOrder,
-        [ValidateSet('Manage', 'None', 'Use')] [string] $ActionFilter, [string] $Project
+        [Alias('Name')] [string] $GroupName, [ValidateRange(1, 2147483647)] [int] $Top,
+        [ValidateSet('Asc', 'Desc')] [string] $QueryOrder,
+        [Alias('Action')] [ValidateSet('Manage', 'None', 'Use')] [string] $ActionFilter, [string] $Project
     )
     $proj = Resolve-AzDoProject $Project
     $query = [ordered]@{}
@@ -302,7 +302,7 @@ function Get-AzDoVariableGroup {
         if (-not $GroupName.Contains('*')) { $GroupName = "*$GroupName*" }
         $query.groupName = $GroupName
     }
-    if ($QueryOrder) { $query.queryOrder = @{ IdAsc = 'idAscending'; IdDesc = 'idDescending' }[$QueryOrder] }
+    if ($QueryOrder) { $query.queryOrder = @{ Asc = 'idAscending'; Desc = 'idDescending' }[$QueryOrder] }
     if ($ActionFilter) { $query.actionFilter = $ActionFilter.ToLowerInvariant() }
     Invoke-PipelinesPagedInternal -Path ((ConvertTo-AzDoSegment $proj) + '/_apis/distributedtask/variablegroups') -Query $query -Top $Top |
         ForEach-Object { Protect-PipelinesGroupInternal $_ }
@@ -313,7 +313,7 @@ function Show-AzDoVariableGroup {
     Equivalent of: azdocli pipelines variable-groups show
     #>
     [CmdletBinding()]
-    param([Parameter(Mandatory)] [ValidateRange(1, 2147483647)] [int] $Id, [string] $Project)
+    param([Parameter(Mandatory)] [Alias('GroupId')] [ValidateRange(1, 2147483647)] [int] $Id, [string] $Project)
     $proj = Resolve-AzDoProject $Project
     $groups = @(Invoke-PipelinesPagedInternal -Path ((ConvertTo-AzDoSegment $proj) + '/_apis/distributedtask/variablegroups') -Query @{ groupIds = $Id })
     if (-not $groups.Count) { throw "Variable group $Id not found in project '$proj'" }
