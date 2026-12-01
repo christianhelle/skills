@@ -399,8 +399,13 @@ function Invoke-AzDoRequest {
         $text = $response.Content.ReadAsStringAsync().GetAwaiter().GetResult()
         $response.Dispose()
         $msg = Get-AzDoErrorMessage $text
+        $message = "Azure DevOps request failed: $code $($response.ReasonPhrase) ($currentMethod $($uri.GetLeftPart([UriPartial]::Path))) - $msg"
+        $secret = ConvertFrom-AzDoSecureString $Session.Pat
+        if ($secret) { $message = $message.Replace($secret, '[REDACTED]') }
+        $secret = $null
+        $message = $message.Replace($auth.Substring(6), '[REDACTED]')
         $err = New-Object System.Management.Automation.ErrorRecord(
-            (New-Object System.Exception("Azure DevOps request failed: $code $($response.ReasonPhrase) ($currentMethod $($uri.GetLeftPart([UriPartial]::Path))) - $msg")),
+            (New-Object System.Exception($message)),
             "AzDoHttp$code", [System.Management.Automation.ErrorCategory]::InvalidOperation, $code)
         throw $err
     }

@@ -87,6 +87,17 @@ Describe 'Transport' {
         Assert-Equal 3 $items[2].n
     }
 
+    It 'redacts credentials echoed in a service error without hiding its cause' {
+        Reset-Test
+        $encoded = [Convert]::ToBase64String([Text.Encoding]::ASCII.GetBytes(':test-pat'))
+        Add-Route $Server -Pattern 'echo-error' -Status 401 -Body @{ message = "Denied token test-pat; Authorization Basic $encoded" }
+        $errorMessage = ''
+        try { Invoke-AzDoRequest -Path 'echo-error' | Out-Null } catch { $errorMessage = $_.Exception.Message }
+        Assert-True ($errorMessage -like '*401*Denied token*')
+        Assert-True (-not $errorMessage.Contains('test-pat'))
+        Assert-True (-not $errorMessage.Contains($encoded))
+    }
+
     It 'adds api-version and encodes query values' {
         Reset-Test
         Add-Route $Server -Pattern 'search' -Body @{ ok = $true }
