@@ -55,6 +55,7 @@ Azure DevOps Server works too. Pass the collection URL (for example `https://tfs
 - Results are PowerShell objects, not text. For JSON, pipe to `ConvertTo-Json -Depth 10`; for tables, use `Format-Table`. Present the results to the user the same way you would present azdocli output.
 - Commands azdocli asks to confirm never prompt here. Without `-Yes` they stop with "Confirmation required". Confirm with the user, then re-run with `-Yes`.
 - Errors carry the HTTP status and the Azure DevOps message, never the PAT.
+- Non-GET redirects stop with an unknown-outcome error; inspect the target before retrying instead of replaying the request.
 - `Invoke-AzDoRequest` exposes the shared authenticated transport. It is not proof of parity for workflows without dedicated helpers.
 
 ## Command maps

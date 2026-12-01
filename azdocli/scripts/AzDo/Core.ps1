@@ -282,7 +282,7 @@ function Invoke-AzDoRequest {
     <#
     .SYNOPSIS Send one authenticated Azure DevOps REST request.
     .DESCRIPTION -Path is relative to the organization (or service) URL and must already be URL-encoded per segment.
-    Never forwards the PAT to a different host on redirect. Only GETs are retried (429/503 with Retry-After).
+    Never forwards the PAT to a different host on redirect. Only GETs are redirected or retried.
     #>
     param(
         [string] $Method = 'GET',
@@ -371,10 +371,13 @@ function Invoke-AzDoRequest {
         }
         $code = [int]$response.StatusCode
         if ($code -ge 300 -and $code -lt 400 -and $response.Headers.Location) {
+            if ($currentMethod -ne 'GET') {
+                $response.Dispose()
+                throw "Azure DevOps returned a redirect for write $currentMethod $($uri.GetLeftPart([UriPartial]::Path)); its outcome is unknown. Inspect the target before retrying."
+            }
             $redirects++
             if ($redirects -gt 5) { throw "Too many redirects for $($uri.GetLeftPart([UriPartial]::Path))" }
             $uri = New-Object System.Uri($uri, $response.Headers.Location)
-            if ($code -eq 303 -or (($code -eq 301 -or $code -eq 302) -and $currentMethod -ne 'GET')) { $currentMethod = 'GET'; $Body = $null; $RawBody = $null }
             $response.Dispose()
             continue
         }

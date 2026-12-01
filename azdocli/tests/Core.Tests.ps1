@@ -119,6 +119,21 @@ Describe 'Transport' {
         Assert-Equal "$($Server.BaseUrl)/org" (Get-AzDoContext).Organization
     }
 
+    It 'refuses mutation redirects without following or replaying the write' {
+        Reset-Test
+        $other = Start-FixtureServer
+        try {
+            Add-Route $other -Pattern '^/target' -Body @{ success = $true }
+            Add-Route $other -Method POST -Pattern '^/target' -Body @{ success = $true }
+            foreach ($status in 302, 307) {
+                Add-Route $Server -Method POST -Pattern "/redirect-$status" -Status $status -Headers @{ Location = "$($other.BaseUrl)/target" }
+                Assert-Throws { Invoke-AzDoRequest -Method POST -Path "proj/_apis/redirect-$status" -Body @{ action = 'create' } } -Like '*redirect*write*outcome*'
+            }
+            Assert-Equal 2 @(Get-Requests $Server -Method POST).Count
+            Assert-Equal 0 @(Get-Requests $other).Count
+        } finally { Stop-FixtureServer $other }
+    }
+
     It 'drops credentials when redirected to another host' {
         Reset-Test
         $other = Start-FixtureServer
