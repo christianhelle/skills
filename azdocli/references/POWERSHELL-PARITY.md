@@ -9,21 +9,23 @@ full parity or select an unimplemented operation.
 
 | Delivered area | Implementation | Recipe | Offline evidence |
 |---|---|---|---|
-| Connection/configuration and transport | `scripts/AzDo/Core.ps1` | [Setup](../POWERSHELL.md) | `tests/Core.Tests.ps1` (17 scenarios) |
+| Connection/configuration and transport | `scripts/AzDo/Core.ps1` | [Setup](../POWERSHELL.md) | `tests/Core.Tests.ps1` (18 scenarios) |
 | Projects, teams, members and processes | `scripts/AzDo/Projects.ps1` | [Projects](powershell/projects.md) | `tests/Projects.Tests.ps1` (10 scenarios) |
 | User entitlements | `scripts/AzDo/Users.ps1` | [Users](powershell/users.md) | `tests/Users.Tests.ps1` (9 scenarios) |
 | Wiki | `scripts/AzDo/Wiki.ps1` | [Wiki](powershell/wiki.md) | `tests/Wiki.Tests.ps1` (8 scenarios) |
 | Repositories and Git clone | `scripts/AzDo/Repos.ps1` | [Repositories](powershell/repos.md) | `tests/Repos.Tests.ps1` (13 scenarios) |
 | Pull requests, review and linked work items | `scripts/AzDo/PullRequests.ps1` | [Pull requests](powershell/pull-requests.md) | `tests/PullRequests.Tests.ps1` (17 scenarios) |
+| Pipelines, runs and configuration reads | `scripts/AzDo/Pipelines.ps1` | [Pipelines](powershell/pipelines.md) | `tests/Pipelines.Tests.ps1` (12 scenarios) |
+| Classic releases and build selection | `scripts/AzDo/Releases.ps1` | [Releases](powershell/releases.md) | `tests/Releases.Tests.ps1` (5 scenarios) |
 
-All 74 available scenarios pass locally on both Windows runtimes. This records
+All 92 available scenarios pass locally on both Windows runtimes. This records
 implemented behavior, not exhaustive option coverage or live interoperability.
-Boards/planning, delivery, packages and migration remain unimplemented.
+Boards/planning, packages and migration remain unimplemented.
 
 Connection evidence: `scripts/AzDo/Core.ps1` and `tests/Core.Tests.ps1` cover PAT
 sign-in, named profiles, protected Windows persistence, default projects,
 credential isolation, empty binary uploads, response content headers and
-connection-aware paging. All 17 core scenarios pass locally on PowerShell 7.7.0
+connection-aware paging and credential-echo redaction. All 18 core scenarios pass locally on PowerShell 7.7.0
 and Windows PowerShell 5.1. Live-service and macOS/Linux runs are **not run**.
 Universal Package publishing remains blocked by the protocol feasibility gate
 below.
