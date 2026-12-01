@@ -19,6 +19,30 @@ function Invoke-MigrationFixture {
     Invoke-AzDoMigrateProject -SourceProfile src -TargetProfile dst -Source Old -Target New -WarningAction SilentlyContinue @Options
 }
 
+Describe 'Migration dashboards' {
+    It 'exports every source team dashboard with widget settings and distinct team-scoped files' {
+        $out = Initialize-MigrationFixture
+        Add-Route $Server -Pattern '^/src/_apis/projects/Old/teams\?' -Body @{ value = @(@{ id = 't1'; name = 'Web' }, @{ id = 't2'; name = 'API' }) }
+        foreach ($team in 't1','t2') {
+            $base = "^/src/Old/$team/_apis/dashboard/dashboards"
+            Add-Route $Server -Pattern ($base + '\?') -Body @{ value = @(@{ id = 'd1'; name = 'Overview' }) }
+            Add-Route $Server -Pattern ($base + '/d1\?') -Body @{ id = 'd1'; name = "$team overview"; refreshInterval = 5 }
+            Add-Route $Server -Pattern ($base + '/d1/widgets\?') -Body @{ value = @(@{ id = 'w1'; name = 'Query'; settings = '{"queryId":"q1"}' }) }
+        }
+        $result = Invoke-MigrationFixture @{ Phases = 'dashboards'; OutputDir = $out; DryRun = $true }
+        foreach ($team in 't1','t2') {
+            $file = Join-Path $result.OutputDirectory "dashboards\dashboard-$team-d1.json"
+            $export = ConvertFrom-Json ([IO.File]::ReadAllText($file))
+            Assert-True $export.exportOnly
+            Assert-Equal $team $export.team.id
+            Assert-Equal "$team overview" $export.dashboard.name
+            Assert-Equal '{"queryId":"q1"}' $export.widgets[0].settings
+        }
+        Assert-Equal 2 @($result.Phases | Where-Object name -eq dashboards)[0].items_done
+        Assert-Equal 0 @(Get-Requests $Server | Where-Object Method -ne GET).Count
+    }
+}
+
 Describe 'Migration test plans' {
     It 'exports paged plans with nested suites and their test cases without target writes' {
         $out = Initialize-MigrationFixture

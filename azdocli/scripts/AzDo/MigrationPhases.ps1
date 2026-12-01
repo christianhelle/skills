@@ -210,6 +210,37 @@ function Invoke-MigrationTeamsConfigurePhaseInternal {
     Invoke-MigrationItemsInternal $Context $Summary $items.ToArray() 'Invoke-MigrationTeamConfigureItemInternal'
 }
 
+function Invoke-MigrationDashboardsPhaseInternal {
+    param($Context, $Summary)
+    $teams = @(Get-MigrationTeamsInternal $Context.Source)
+    $items = New-Object 'Collections.Generic.List[object]'
+    foreach ($team in $teams) {
+        $path = Get-BoardsTeamPathInternal $Context.Source.Project $team.id '/_apis/dashboard/dashboards'
+        $dashboards = @(Invoke-AzDoPagedRequest -Path $path -ApiVersion '7.1-preview.3' -Session $Context.Source.Session)
+        foreach ($dashboard in $dashboards) {
+            $items.Add(@{ Key = "$($team.id):$($dashboard.id)"; Data = @{ Team = $team; Dashboard = $dashboard } })
+        }
+    }
+    if ($items.Count) {
+        $note = 'Dashboards are exported only; manual import and reference remapping are required on the target'
+        $Summary.warnings += $note
+        Write-Warning $note
+    }
+    Invoke-MigrationItemsInternal $Context $Summary $items.ToArray() 'Invoke-MigrationDashboardItemInternal'
+}
+
+function Invoke-MigrationDashboardItemInternal {
+    param($Context, $Data, $Tracker)
+    $path = Get-BoardsTeamPathInternal $Context.Source.Project $Data.Team.id ('/_apis/dashboard/dashboards/' + (ConvertTo-AzDoSegment $Data.Dashboard.id))
+    $options = @{ ApiVersion = '7.1-preview.3'; Session = $Context.Source.Session }
+    $dashboard = Invoke-AzDoRequest -Path $path @options
+    $widgets = @(Invoke-AzDoPagedRequest -Path ($path + '/widgets') @options)
+    $file = 'dashboard-' + (ConvertTo-MigrationSafeNameInternal $Data.Team.id) + '-' + (ConvertTo-MigrationSafeNameInternal $Data.Dashboard.id) + '.json'
+    Write-MigrationJsonInternal (Join-Path (Join-Path $Context.ProjectDir 'dashboards') $file) @{
+        team = @{ id = $Data.Team.id; name = $Data.Team.name }; dashboard = $dashboard; widgets = $widgets; exportOnly = $true
+    }
+}
+
 function Invoke-MigrationTestPlansPhaseInternal {
     param($Context, $Summary)
     $path = (ConvertTo-AzDoSegment $Context.Source.Project) + '/_apis/testplan/plans'
