@@ -71,6 +71,30 @@ Describe 'Migration repositories' {
 }
 
 Describe 'Migration work items' {
+    It 'does not copy comments after a selected attachment migration fails' {
+        $out = Initialize-MigrationFixture
+        $attachment = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'
+        $url = "$($Server.BaseUrl)/src/_apis/wit/attachments/$attachment`?fileName=photo.png"
+        Add-Route $Server -Method POST -Pattern '^/src/Old/_apis/wit/wiql\?' -Body @{ workItems = @(@{ id = 1 }) }
+        Add-Route $Server -Pattern '^/src/Old/_apis/wit/workitems/1\?' -Body @{
+            id = 1; fields = @{ 'System.WorkItemType' = 'Task'; 'System.Title' = 'One' }
+            relations = @(@{ rel = 'AttachedFile'; url = $url; attributes = @{ name = 'photo.png' } })
+        }
+        Add-Route $Server -Pattern '^/src/Old/_apis/wit/workitems/1/updates\?' -Body @{ value = @() }
+        Add-Route $Server -Pattern "^/src/_apis/wit/attachments/$attachment\?" -Bytes ([byte[]]@(1, 2)) -ContentType 'application/octet-stream'
+        Add-Route $Server -Method POST -Pattern '^/dst/New/_apis/wit/workitems/\$Task\?' -Body @{ id = 101 }
+        Add-Route $Server -Method POST -Pattern '^/dst/New/_apis/wit/attachments\?' -Status 500 -Body @{ message = 'upload failed' }
+        Add-Route $Server -Pattern '^/src/Old/_apis/wit/workItems/1/comments\?' -Body @{ comments = @(@{ id = 11; text = "See $url" }) }
+        Add-Route $Server -Method POST -Pattern '^/dst/New/_apis/wit/workItems/101/comments\?' -Body @{ id = 201 }
+        Assert-Throws { Invoke-MigrationFixture @{ Phases = 'work_items,wi_attachments,wi_comments'; OutputDir = $out; Yes = $true } } -Like '*finished with errors*'
+        Assert-Equal 0 @(Get-Requests $Server -Method POST -Pattern '/comments\?').Count
+        $state = ConvertFrom-Json ([IO.File]::ReadAllText((Join-Path $out 'Old\report.json')))
+        Assert-True (@($state.phases | Where-Object name -eq wi_comments)[0].error -like '*wi_attachments*')
+        $requests = $Server.State.Requests.Count
+        Assert-Throws { Invoke-MigrationFixture @{ Phases = 'wi_comments'; OutputDir = $out; Yes = $true; Resume = $true } } -Like '*wi_attachments*'
+        Assert-Equal $requests $Server.State.Requests.Count
+    }
+
     It 'uploads attachments once, links them, and rewrites inline references and comments' {
         $out = Initialize-MigrationFixture
         $sourceId = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'

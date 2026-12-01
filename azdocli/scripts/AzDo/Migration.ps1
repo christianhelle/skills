@@ -113,6 +113,12 @@ function Assert-MigrationDependenciesInternal {
     $names = $Selected
     if ($Running) { $names = @($Running) }
     foreach ($name in $names) {
+        if ($name -eq 'wi_comments') {
+            $attachments = @($State.phases | Where-Object name -eq wi_attachments)
+            if ($attachments.Count -and $attachments[0].status -in @('failed','in_progress') -and ($Running -or $Selected -notcontains 'wi_attachments')) {
+                throw "Phase 'wi_comments' requires the failed wi_attachments phase to complete before copying comments"
+            }
+        }
         $dependency = $script:MigrationDependencies[$name]
         if (-not $dependency) { continue }
         $prior = @($State.phases | Where-Object { $_.name -eq $dependency.Phase })
