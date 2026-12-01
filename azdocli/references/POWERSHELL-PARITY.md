@@ -18,10 +18,12 @@ full parity or select an unimplemented operation.
 | Pipelines, runs and configuration reads | `scripts/AzDo/Pipelines.ps1` | [Pipelines](powershell/pipelines.md) | `tests/Pipelines.Tests.ps1` (12 scenarios) |
 | Classic releases and build selection | `scripts/AzDo/Releases.ps1` | [Releases](powershell/releases.md) | `tests/Releases.Tests.ps1` (5 scenarios) |
 | Artifact browsing and native Universal Package download | `scripts/AzDo/Artifacts.ps1`, `scripts/AzDo/Xpress.ps1` | [Artifacts](powershell/artifacts.md) | `tests/Artifacts.Tests.ps1` (11 scenarios, including an explicit unsupported-publish gate) |
+| Work items, attachments, links, history, queries and backlogs | `scripts/AzDo/Boards.ps1` | [Boards](powershell/boards.md) | `tests/Boards.Tests.ps1` (19 scenarios) |
+| Sprint summaries/capacity and project/team area/iteration settings | `scripts/AzDo/Planning.ps1` | [Planning](powershell/planning.md) | `tests/Planning.Tests.ps1` (15 scenarios) |
 
-All 103 available scenarios pass locally on both Windows runtimes. This records
+All 137 available scenarios pass locally on both Windows runtimes. This records
 implemented behavior, not exhaustive option coverage or live interoperability.
-Boards/planning, package publishing and migration remain unimplemented.
+Package publishing and migration remain unimplemented.
 
 Connection evidence: `scripts/AzDo/Core.ps1` and `tests/Core.Tests.ps1` cover PAT
 sign-in, named profiles, protected Windows persistence, default projects,

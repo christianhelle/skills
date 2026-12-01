@@ -1,6 +1,6 @@
 # PowerShell backend
 
-The PowerShell backend is a pure PowerShell module that ships with this skill in `scripts/AzDo`, intended for enterprise-managed machines where azdocli cannot run. **Implementation is partial:** connection, repositories/PRs, pipelines/releases, artifact browsing and Universal Package download, projects/teams/processes, users and wiki are available. Boards/planning, package publishing and migration workflows are not implemented yet. Use it only when [SKILL.md](SKILL.md#choosing-a-backend) says to, and do not substitute a missing function with a guessed REST call.
+The PowerShell backend is a pure PowerShell module that ships with this skill in `scripts/AzDo`, intended for enterprise-managed machines where azdocli cannot run. **Implementation is partial:** connection, repositories/PRs, work items/planning, pipelines/releases, artifact browsing and Universal Package download, projects/teams/processes, users and wiki are available. Package publishing and migration workflows are not implemented yet. Use it only when [SKILL.md](SKILL.md#choosing-a-backend) says to, and do not substitute a missing function with a guessed REST call.
 
 It needs:
 
@@ -65,7 +65,8 @@ The implemented domains have command maps and examples. Pending domains must con
 |------|------|
 | Repositories | [references/powershell/repos.md](references/powershell/repos.md) |
 | Pull requests | [references/powershell/pull-requests.md](references/powershell/pull-requests.md) |
-| Work items and planning | Not implemented |
+| Work items, queries and backlogs | [references/powershell/boards.md](references/powershell/boards.md) |
+| Sprints, capacity, area and iteration paths | [references/powershell/planning.md](references/powershell/planning.md) |
 | Pipelines | [references/powershell/pipelines.md](references/powershell/pipelines.md) |
 | Classic releases | [references/powershell/releases.md](references/powershell/releases.md) |
 | Azure Artifacts | [references/powershell/artifacts.md](references/powershell/artifacts.md); publishing remains blocked |
