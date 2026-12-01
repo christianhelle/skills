@@ -10,6 +10,131 @@ function Get-PrBranchRefInternal {
     'refs/heads/' + $Branch
 }
 
+function Get-PrDescriptionInternal {
+    param([string] $Description, [string] $DescriptionFile)
+    if ($DescriptionFile) {
+        try { return [IO.File]::ReadAllText((Resolve-Path -LiteralPath $DescriptionFile -ErrorAction Stop).ProviderPath) }
+        catch { throw "Failed to read description file '$DescriptionFile': $($_.Exception.Message)" }
+    }
+    $Description
+}
+
+function New-AzDoPullRequest {
+    <# .SYNOPSIS
+    Equivalent of: azdocli repos pr create
+    #>
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)] [string] $Repo, [Parameter(Mandatory)] [string] $Source,
+        [string] $Target = 'main', [string] $Title = 'Pull Request',
+        [string] $Description, [string] $DescriptionFile, [switch] $Draft,
+        [string[]] $Reviewer, [int[]] $WorkItem, [string[]] $Label,
+        [switch] $AutoComplete, [switch] $DeleteSourceBranch, [string] $Project
+    )
+    $text = Get-PrDescriptionInternal $Description $DescriptionFile
+    $Project = Resolve-AzDoProject $Project
+    $repoObject = Resolve-ReposRepositoryInternal $Project $Repo
+    $path = (Get-ReposRepositoryPathInternal $Project $repoObject) + '/pullRequests'
+    $body = [ordered]@{
+        sourceRefName = Get-PrBranchRefInternal $Source; targetRefName = Get-PrBranchRefInternal $Target
+        title = $Title; isDraft = [bool]$Draft
+    }
+    if ($PSBoundParameters.ContainsKey('Description') -or $DescriptionFile) { $body.description = $text }
+    if ($Label) { $body.labels = @($Label | ForEach-Object { @{ name = $_ } }) }
+    if ($WorkItem) { $body.workItemRefs = @($WorkItem | ForEach-Object { @{ id = [string]$_ } }) }
+    if ($Reviewer) { $body.reviewers = @($Reviewer | ForEach-Object { @{ id = (Resolve-AzDoIdentity $_).Id } }) }
+    if ($DeleteSourceBranch) { $body.completionOptions = @{ deleteSourceBranch = $true } }
+    $pr = Invoke-AzDoRequest -Method POST -Path $path -Body $body
+    if ($AutoComplete) {
+        $options = @{}
+        if ($DeleteSourceBranch) { $options.deleteSourceBranch = $true }
+        try {
+            $pr = Invoke-AzDoRequest -Method PATCH -Path ($path + '/' + $pr.pullRequestId) -Body @{
+                autoCompleteSetBy = @{ id = (Get-AzDoCurrentUser).Id }; completionOptions = $options
+            }
+        } catch { throw "Pull request $($pr.pullRequestId) was created, but enabling auto-complete failed. Do not recreate it. $($_.Exception.Message)" }
+    }
+    $pr
+}
+
+function Update-AzDoPullRequest {
+    <# .SYNOPSIS
+    Equivalent of: azdocli repos pr update
+    #>
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)] [string] $Repo, [Parameter(Mandatory)] [string] $Id,
+        [string] $Title, [string] $Description, [string] $DescriptionFile, [string] $Project
+    )
+    $hasDescription = $PSBoundParameters.ContainsKey('Description') -or $PSBoundParameters.ContainsKey('DescriptionFile')
+    if (-not $PSBoundParameters.ContainsKey('Title') -and -not $hasDescription) { throw 'At least one of -Title or -Description/-DescriptionFile must be provided' }
+    [void](ConvertTo-PrIdInternal $Id)
+    $body = [ordered]@{}
+    if ($PSBoundParameters.ContainsKey('Title')) { $body.title = $Title }
+    if ($hasDescription) { $body.description = [string](Get-PrDescriptionInternal $Description $DescriptionFile) }
+    $ctx = New-PrContextInternal $Project $Repo $Id
+    Invoke-AzDoRequest -Method PATCH -Path $ctx.Path -Body $body
+}
+
+function Complete-AzDoPullRequest {
+    <# .SYNOPSIS
+    Equivalent of: azdocli repos pr complete
+    #>
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)] [string] $Repo, [Parameter(Mandatory)] [string] $Id,
+        [ValidateSet('no-fast-forward', 'squash', 'rebase', 'rebase-merge')] [string] $MergeStrategy,
+        [switch] $DeleteSourceBranch, [string] $MergeCommitMessage, [switch] $AutoComplete,
+        [switch] $BypassPolicy, [string] $BypassReason, [switch] $Yes, [string] $Project
+    )
+    if ($PSBoundParameters.ContainsKey('BypassReason') -and -not $BypassPolicy) { throw '-BypassReason requires -BypassPolicy' }
+    $ctx = New-PrContextInternal $Project $Repo $Id
+    $pr = Invoke-AzDoRequest -Path $ctx.Path
+    $options = [ordered]@{}
+    if ($MergeStrategy) { $options.mergeStrategy = @{ 'no-fast-forward' = 'noFastForward'; squash = 'squash'; rebase = 'rebase'; 'rebase-merge' = 'rebaseMerge' }[$MergeStrategy] }
+    if ($DeleteSourceBranch) { $options.deleteSourceBranch = $true }
+    if ($PSBoundParameters.ContainsKey('MergeCommitMessage')) { $options.mergeCommitMessage = $MergeCommitMessage }
+    if ($BypassPolicy) { $options.bypassPolicy = $true }
+    if ($PSBoundParameters.ContainsKey('BypassReason')) { $options.bypassReason = $BypassReason }
+    if ($AutoComplete) {
+        $body = @{ autoCompleteSetBy = @{ id = (Get-AzDoCurrentUser).Id }; completionOptions = $options }
+    } else {
+        if ($pr.status -ne 'active') { throw "Only active pull requests can be completed; status is $($pr.status)" }
+        if ($pr.isDraft) { throw 'Pull request is a draft; publish it before completing' }
+        switch ($pr.mergeStatus) {
+            conflicts { throw 'Pull request has merge conflicts' }
+            rejectedByPolicy { if (-not $BypassPolicy) { throw 'Pull request rejected by branch policy; pass -BypassPolicy to override' } }
+            failure { throw "Pull request could not be merged: $($pr.mergeFailureMessage)" }
+        }
+        if (-not $pr.lastMergeSourceCommit.commitId) { throw 'Pull request has no merge source commit yet' }
+        $body = @{ status = 'completed'; lastMergeSourceCommit = @{ commitId = $pr.lastMergeSourceCommit.commitId }; completionOptions = $options }
+    }
+    Assert-AzDoConfirmed -Yes:$Yes -Action "change completion settings or complete pull request #$($ctx.Id) '$($pr.title)' in '$Repo'"
+    Invoke-AzDoRequest -Method PATCH -Path $ctx.Path -Body $body
+}
+
+function Close-AzDoPullRequest {
+    <# .SYNOPSIS
+    Equivalent of: azdocli repos pr abandon
+    #>
+    [CmdletBinding()]
+    param([Parameter(Mandatory)] [string] $Repo, [Parameter(Mandatory)] [string] $Id, [switch] $Yes, [string] $Project)
+    [void](ConvertTo-PrIdInternal $Id)
+    Assert-AzDoConfirmed -Yes:$Yes -Action "abandon pull request #$Id in '$Repo'"
+    $ctx = New-PrContextInternal $Project $Repo $Id
+    Invoke-AzDoRequest -Method PATCH -Path $ctx.Path -Body @{ status = 'abandoned' }
+}
+
+function Open-AzDoPullRequest {
+    <# .SYNOPSIS
+    Equivalent of: azdocli repos pr reactivate
+    #>
+    [CmdletBinding()]
+    param([Parameter(Mandatory)] [string] $Repo, [Parameter(Mandatory)] [string] $Id, [string] $Project)
+    $ctx = New-PrContextInternal $Project $Repo $Id
+    Invoke-AzDoRequest -Method PATCH -Path $ctx.Path -Body @{ status = 'active' }
+}
+
 function Get-PrVoteLabelInternal {
     param($Vote)
     switch ([int]$Vote) {

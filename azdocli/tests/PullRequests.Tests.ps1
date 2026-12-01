@@ -15,6 +15,92 @@ function New-PrTestPullRequest {
     $pr
 }
 
+Describe 'Pull request lifecycle' {
+    It 'creates a draft with reviewers labels and work items then enables auto-complete' {
+        Reset-Test
+        Add-PrTestRepositories
+        Add-Route $Server -Method POST -Pattern '/r1/pullRequests\?' -Body @{ pullRequestId = 9 }
+        Add-Route $Server -Method PATCH -Pattern '/r1/pullRequests/9\?' -Body @{ pullRequestId = 9 }
+        $pr = New-AzDoPullRequest -Repo api -Source feature/x -Draft -Reviewer '@me' -WorkItem 7,8 -Label ready -AutoComplete -DeleteSourceBranch
+        Assert-Equal 9 $pr.pullRequestId
+        $body = Get-RequestJson (Get-Requests $Server -Method POST)[0]
+        Assert-Equal 'refs/heads/feature/x' $body.sourceRefName
+        Assert-Equal 'refs/heads/main' $body.targetRefName
+        Assert-Equal 'Pull Request' $body.title
+        Assert-Equal $true $body.isDraft
+        Assert-Equal '7,8' (($body.workItemRefs | ForEach-Object { $_.id }) -join ',')
+        Assert-Equal 'ready' $body.labels[0].name
+        Assert-Equal '11111111-1111-1111-1111-111111111111' $body.reviewers[0].id
+        $patch = Get-RequestJson (Get-Requests $Server -Method PATCH)[0]
+        Assert-Equal '11111111-1111-1111-1111-111111111111' $patch.autoCompleteSetBy.id
+        Assert-Equal $true $patch.completionOptions.deleteSourceBranch
+    }
+
+    It 'uses description files and never sends an update with no requested fields' {
+        Reset-Test
+        Add-PrTestRepositories
+        Add-Route $Server -Method PATCH -Pattern '/r1/pullRequests/123\?' -Body @{ pullRequestId = 123 }
+        $file = Join-Path $env:AZDO_PWSH_HOME 'pr-description.md'
+        [IO.File]::WriteAllText($file, '# Heading')
+        Update-AzDoPullRequest -Repo api -Id 123 -Description ignored -DescriptionFile $file | Out-Null
+        $body = Get-RequestJson (Get-Requests $Server -Method PATCH)[0]
+        Assert-Equal '# Heading' $body.description
+        Assert-True ($null -eq $body.PSObject.Properties['title'])
+        Assert-Throws { Update-AzDoPullRequest -Repo api -Id 123 } -Like '*At least one*'
+        Assert-Throws { Update-AzDoPullRequest -Repo api -Id 123 -DescriptionFile ($file + '.missing') } -Like '*Failed to read description file*'
+        Assert-Equal 1 @(Get-Requests $Server -Method PATCH).Count
+    }
+
+    It 'requires confirmation then completes against the current source commit' {
+        Reset-Test
+        Add-PrTestRepositories
+        Add-Route $Server -Pattern '/r1/pullRequests/123\?' -Body (New-PrTestPullRequest -Extra @{ lastMergeSourceCommit = @{ commitId = 'c1' }; mergeStatus = 'rejectedByPolicy' })
+        Add-Route $Server -Method PATCH -Pattern '/r1/pullRequests/123\?' -Body @{ status = 'completed' }
+        Assert-Throws { Complete-AzDoPullRequest -Repo api -Id 123 -BypassPolicy } -Like '*Confirmation required*'
+        Assert-Equal 0 @(Get-Requests $Server -Method PATCH).Count
+        Complete-AzDoPullRequest -Repo api -Id 123 -MergeStrategy rebase-merge -BypassPolicy -BypassReason hotfix -Yes | Out-Null
+        $body = Get-RequestJson (Get-Requests $Server -Method PATCH)[0]
+        Assert-Equal 'completed' $body.status
+        Assert-Equal 'c1' $body.lastMergeSourceCommit.commitId
+        Assert-Equal 'rebaseMerge' $body.completionOptions.mergeStrategy
+        Assert-Equal $true $body.completionOptions.bypassPolicy
+        Assert-Equal 'hotfix' $body.completionOptions.bypassReason
+        Assert-True ($null -eq $body.completionOptions.PSObject.Properties['deleteSourceBranch'])
+    }
+
+    It 'refuses inactive draft conflicted or unevaluated PRs before completion' {
+        Reset-Test
+        Add-PrTestRepositories
+        foreach ($extra in @(
+            @{ status = 'abandoned' }, @{ isDraft = $true },
+            @{ mergeStatus = 'conflicts' }, @{ mergeStatus = 'rejectedByPolicy' },
+            @{ mergeStatus = 'failure'; mergeFailureMessage = 'failure' }, @{}
+        )) {
+            Add-Route $Server -Pattern '/r1/pullRequests/123\?' -Body (New-PrTestPullRequest -Extra $extra)
+            Assert-Throws { Complete-AzDoPullRequest -Repo api -Id 123 -Yes }
+        }
+        Assert-Throws { Complete-AzDoPullRequest -Repo api -Id 123 -BypassReason x -Yes } -Like '*-BypassReason requires -BypassPolicy*'
+        Assert-Equal 0 @(Get-Requests $Server -Method PATCH).Count
+    }
+
+    It 'enables auto-complete without completing and supports abandon then reactivate' {
+        Reset-Test
+        Add-PrTestRepositories
+        Add-Route $Server -Pattern '/r1/pullRequests/123\?' -Body (New-PrTestPullRequest -Extra @{ isDraft = $true })
+        Add-Route $Server -Method PATCH -Pattern '/r1/pullRequests/123\?' -Body @{ pullRequestId = 123 }
+        Complete-AzDoPullRequest -Repo api -Id 123 -AutoComplete -MergeStrategy squash -Yes | Out-Null
+        Assert-Throws { Close-AzDoPullRequest -Repo api -Id 123 } -Like '*Confirmation required*'
+        Close-AzDoPullRequest -Repo api -Id 123 -Yes | Out-Null
+        Open-AzDoPullRequest -Repo api -Id 123 | Out-Null
+        $patches = @(Get-Requests $Server -Method PATCH)
+        $auto = Get-RequestJson $patches[0]
+        Assert-True ($null -eq $auto.PSObject.Properties['status'])
+        Assert-Equal '11111111-1111-1111-1111-111111111111' $auto.autoCompleteSetBy.id
+        Assert-Equal 'abandoned' (Get-RequestJson $patches[1]).status
+        Assert-Equal 'active' (Get-RequestJson $patches[2]).status
+    }
+}
+
 Describe 'Pull request reads' {
     It 'lists active project PRs and maps branch names without imposing top' {
         Reset-Test
