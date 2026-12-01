@@ -19,6 +19,57 @@ function Invoke-MigrationFixture {
     Invoke-AzDoMigrateProject -SourceProfile src -TargetProfile dst -Source Old -Target New -WarningAction SilentlyContinue @Options
 }
 
+Describe 'Migration repositories' {
+    It 'copies every Git ref to an empty target using only isolated local repositories' {
+        $out = Initialize-MigrationFixture
+        $source = Join-Path $env:AZDO_PWSH_HOME 'source-repo'
+        $target = Join-Path $env:AZDO_PWSH_HOME 'target.git'
+        $config = Join-Path $env:AZDO_PWSH_HOME 'git-test-config'
+        $names = @('GIT_CONFIG_GLOBAL','GIT_CONFIG_NOSYSTEM','GIT_ALLOW_PROTOCOL','GIT_CONFIG_COUNT','GIT_CONFIG_KEY_0','GIT_CONFIG_VALUE_0')
+        $saved = @{}
+        foreach ($name in $names) { $saved[$name] = [Environment]::GetEnvironmentVariable($name, 'Process') }
+        try {
+            $env:GIT_CONFIG_GLOBAL = $config
+            $env:GIT_CONFIG_NOSYSTEM = '1'
+            $env:GIT_ALLOW_PROTOCOL = 'file'
+            & git init -q $source
+            if ($LASTEXITCODE) { throw 'git init source failed' }
+            [IO.File]::WriteAllText((Join-Path $source 'README.md'), 'local fixture')
+            & git -C $source add README.md
+            & git -C $source -c user.name=Test -c user.email=test@example.com commit -q -m initial
+            if ($LASTEXITCODE) { throw 'git commit fixture failed' }
+            & git -C $source tag fixture-tag
+            & git -C $source update-ref refs/notes/fixture HEAD
+            & git init -q --bare $target
+            if ($LASTEXITCODE) { throw 'git init target failed' }
+            $sourceUrl = "$($Server.BaseUrl)/src/Old/_git/Web"
+            $targetUrl = "$($Server.BaseUrl)/dst/New/_git/Web"
+            & git config --file $config ("url.$(([uri]$target).AbsoluteUri).insteadOf") $targetUrl
+            $env:GIT_CONFIG_COUNT = '1'
+            $env:GIT_CONFIG_KEY_0 = "url.$(([uri]$source).AbsoluteUri).insteadOf"
+            $env:GIT_CONFIG_VALUE_0 = $sourceUrl
+            Add-Route $Server -Pattern '^/src/Old/_apis/git/repositories\?' -Body @{ value = @(@{ id = 's-repo'; name = 'Web' }) }
+            Add-Route $Server -Pattern '^/dst/New/_apis/git/repositories\?' -Body @{ value = @(@{ id = 't-repo'; name = 'Web' }) }
+            $count = $env:GIT_CONFIG_COUNT
+            try { $result = Invoke-MigrationFixture @{ Phases = 'repos'; OutputDir = $out; Yes = $true } }
+            catch {
+                $report = Join-Path (Join-Path $out 'Old') 'report.md'
+                if (Test-Path -LiteralPath $report) { throw ([IO.File]::ReadAllText($report)) }
+                throw
+            }
+            $sourceRefs = @(& git -C $source for-each-ref '--format=%(refname) %(objectname)')
+            $targetRefs = @(& git --git-dir $target for-each-ref '--format=%(refname) %(objectname)')
+            Assert-Equal ($sourceRefs -join "`n") ($targetRefs -join "`n")
+            Assert-Equal $count $env:GIT_CONFIG_COUNT
+            Assert-Equal 0 @(Get-ChildItem -LiteralPath $result.OutputDirectory -Filter 'mirror-*').Count
+            $state = ConvertFrom-Json ([IO.File]::ReadAllText($result.StatePath))
+            Assert-Equal 't-repo' $state.id_maps.repos.'s-repo'
+        } finally {
+            foreach ($name in $names) { [Environment]::SetEnvironmentVariable($name, $saved[$name], 'Process') }
+        }
+    }
+}
+
 Describe 'Migration work items' {
     It 'uploads attachments once, links them, and rewrites inline references and comments' {
         $out = Initialize-MigrationFixture

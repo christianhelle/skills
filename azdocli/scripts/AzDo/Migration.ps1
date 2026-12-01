@@ -15,6 +15,7 @@ $script:MigrationPhaseHandlers = @{
     wi_links = 'Invoke-MigrationWorkItemLinksPhaseInternal'
     wi_comments = 'Invoke-MigrationWorkItemCommentsPhaseInternal'
     wi_attachments = 'Invoke-MigrationWorkItemAttachmentsPhaseInternal'
+    repos = 'Invoke-MigrationReposPhaseInternal'
 }
 $script:MigrationFidelity = @{
     process = 'upstream export placeholder; process customizations are not imported'; project = 'recreated; compatible target process required'
@@ -28,6 +29,7 @@ $script:MigrationFidelity = @{
     wi_links = 'internal links remapped; external or unmigrated links skipped with warnings'
     wi_comments = 'reposted in order with original author and date annotations; deleted comments omitted'
     wi_attachments = 'uploaded and linked; supported rich text attachment references remapped'
+    repos = 'all Git refs copied to empty targets without deletion; Git LFS objects are not migrated'
 }
 $script:MigrationDependencies = @{
     teams_configure = @{ Phase = 'teams_create'; Map = 'teams' }
