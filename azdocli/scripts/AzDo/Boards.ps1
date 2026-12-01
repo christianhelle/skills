@@ -205,3 +205,189 @@ function Get-AzDoSavedQuery {
     $result = Invoke-AzDoRequest -Path (Get-BoardsProjectPathInternal $proj '/_apis/wit/queries') -Query @{ '$depth' = $Depth }
     ConvertTo-BoardsQueryTreeInternal $result.value 0
 }
+
+function Get-BoardsDefaultTeamInternal {
+    param([string] $Project)
+    $projectInfo = Invoke-AzDoRequest -Path ('_apis/projects/' + (ConvertTo-AzDoSegment $Project))
+    if (-not $projectInfo.defaultTeam.name) { throw "Project '$Project' has no default team; pass -Team" }
+    $projectInfo.defaultTeam.name
+}
+
+function Resolve-BoardsTeamInternal {
+    param([string] $Project, [string] $Team)
+    if ($Team) { return $Team }
+    Get-BoardsDefaultTeamInternal $Project
+}
+
+function Get-BoardsTeamPathInternal {
+    param([string] $Project, [string] $Team, [string] $Suffix)
+    (ConvertTo-AzDoSegment $Project) + '/' + (ConvertTo-AzDoSegment $Team) + $Suffix
+}
+
+function Get-BoardsTeamIterationsInternal {
+    param([string] $Project, [string] $Team, [string] $Timeframe)
+    Invoke-AzDoPagedRequest -Path (Get-BoardsTeamPathInternal $Project $Team '/_apis/work/teamsettings/iterations') -Query @{ '$timeframe' = $Timeframe }
+}
+
+function Get-BoardsCurrentIterationInternal {
+    param([string] $Project, [string] $Team)
+    $teamName = Resolve-BoardsTeamInternal $Project $Team
+    $current = @(Get-BoardsTeamIterationsInternal $Project $teamName current | Where-Object { $_.path } | Select-Object -First 1)
+    if (-not $current.Count) { throw "Team '$teamName' has no current iteration" }
+    [pscustomobject]@{ Team = $teamName; Iteration = $current[0] }
+}
+
+function New-BoardsFieldOpInternal {
+    param([string] $Field, $Value)
+    @{ op = 'add'; path = '/fields/' + $Field.Replace('~', '~0').Replace('/', '~1'); value = $Value }
+}
+
+function New-BoardsRelationOpInternal {
+    param([string] $Rel, [string] $Url, $Attributes)
+    $value = @{ rel = $Rel; url = $Url }
+    if ($null -ne $Attributes) { $value.attributes = $Attributes }
+    @{ op = 'add'; path = '/relations/-'; value = $value }
+}
+
+function Get-BoardsWorkItemApiUrlInternal {
+    param([int] $Id)
+    (Get-AzDoContext).Organization + "/_apis/wit/workItems/$Id"
+}
+
+function Get-BoardsContentInternal {
+    param([hashtable] $Bound)
+    foreach ($pair in @(@('Description', 'DescriptionFile'), @('AcceptanceCriteria', 'AcceptanceCriteriaFile'))) {
+        if ($Bound.ContainsKey($pair[0]) -and $Bound.ContainsKey($pair[1])) { throw "-$($pair[0]) cannot be used with -$($pair[1])" }
+    }
+    $fields = [ordered]@{}
+    $names = [ordered]@{
+        Title = 'System.Title'; Description = 'System.Description'; AcceptanceCriteria = 'Microsoft.VSTS.Common.AcceptanceCriteria'
+        State = 'System.State'; AssignedTo = 'System.AssignedTo'; Priority = 'Microsoft.VSTS.Common.Priority'
+        OriginalEstimate = 'Microsoft.VSTS.Scheduling.OriginalEstimate'; RemainingWork = 'Microsoft.VSTS.Scheduling.RemainingWork'; CompletedWork = 'Microsoft.VSTS.Scheduling.CompletedWork'
+        Iteration = 'System.IterationPath'; Area = 'System.AreaPath'
+    }
+    foreach ($name in $names.Keys) {
+        if ($Bound.ContainsKey($name)) { $fields[$names[$name]] = $Bound[$name] }
+    }
+    foreach ($name in @('Effort', 'OriginalEstimate', 'RemainingWork', 'CompletedWork')) {
+        if (-not $Bound.ContainsKey($name)) { continue }
+        $number = 0.0
+        $valid = [double]::TryParse([string]$Bound[$name], [Globalization.NumberStyles]::Float, [Globalization.CultureInfo]::InvariantCulture, [ref]$number)
+        if (-not $valid -or $number -lt 0 -or [double]::IsInfinity($number) -or [double]::IsNaN($number)) { throw "Expected a non-negative number for -$name" }
+        if ($name -ne 'Effort') { $fields[$names[$name]] = $number }
+    }
+    foreach ($pair in @(@('DescriptionFile', 'System.Description'), @('AcceptanceCriteriaFile', 'Microsoft.VSTS.Common.AcceptanceCriteria'))) {
+        if ($Bound.ContainsKey($pair[0])) {
+            $path = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Bound[$pair[0]])
+            try { $fields[$pair[1]] = [IO.File]::ReadAllText($path) }
+            catch { throw "Failed to read '$path': $($_.Exception.Message)" }
+        }
+    }
+    $extra = @(
+        foreach ($assignment in $Bound.Field) {
+            $index = $assignment.IndexOf('=')
+            if ($index -lt 1 -or -not $assignment.Substring(0, $index).Trim()) { throw "Expected REFERENCE_NAME=VALUE, got '$assignment'" }
+            [pscustomobject]@{ Name = $assignment.Substring(0, $index).Trim(); Value = $assignment.Substring($index + 1) }
+        }
+    )
+    $attachments = @(
+        foreach ($path in $Bound.Attachment) {
+            $full = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($path)
+            try { $bytes = [IO.File]::ReadAllBytes($full) }
+            catch { throw "Failed to read '$path': $($_.Exception.Message)" }
+            [pscustomobject]@{ Name = [IO.Path]::GetFileName($full); Bytes = $bytes }
+        }
+    )
+    @{ Fields = $fields; Extra = $extra; Attachments = $attachments; AttachmentOps = @() }
+}
+
+function Resolve-BoardsContentInternal {
+    param([hashtable] $Bound, [hashtable] $Content, [string] $Project)
+    if ($Bound.AssignedTo -eq '@me') {
+        $user = (Invoke-AzDoRequest -Path '_apis/connectionData' -ApiVersion '').authenticatedUser
+        $account = $user.properties.Account.'$value'
+        if (-not $account) { throw 'Could not tell which account the PAT belongs to' }
+        $Content.Fields['System.AssignedTo'] = $account
+    }
+    if ($Bound.Iteration -eq '@current') { $Content.Fields['System.IterationPath'] = (Get-BoardsCurrentIterationInternal $Project $Bound.Team).Iteration.path }
+    $Content.AttachmentOps = @(
+        foreach ($attachment in $Content.Attachments) {
+            $uploaded = Invoke-AzDoRequest -Method POST -Path (Get-BoardsProjectPathInternal $Project '/_apis/wit/attachments') -Query @{ fileName = $attachment.Name } -RawBody $attachment.Bytes
+            if (-not $uploaded.url) { throw "Attachment upload '$($attachment.Name)' returned no URL" }
+            New-BoardsRelationOpInternal AttachedFile $uploaded.url @{ name = $attachment.Name }
+        }
+    )
+}
+
+function Get-BoardsEffortFieldInternal {
+    param([string] $Project, [string] $Type)
+    $fields = @(Invoke-AzDoPagedRequest -Path (Get-BoardsProjectPathInternal $Project ('/_apis/wit/workitemtypes/' + (ConvertTo-AzDoSegment $Type) + '/fields')))
+    foreach ($candidate in $script:BoardsEffortFields) {
+        if ($fields.referenceName -ccontains $candidate) { return $candidate }
+    }
+    throw "Work item type '$Type' has no Effort, Story Points or Size field; set one with -Field"
+}
+
+function Get-BoardsFieldOpsInternal {
+    param([hashtable] $Content, [hashtable] $Bound, [string] $Project, [string] $Type)
+    foreach ($extra in $Content.Extra) {
+        if ($extra.Name -eq 'System.WorkItemType') { New-BoardsFieldOpInternal $extra.Name $extra.Value; $Type = $extra.Value }
+    }
+    foreach ($name in $Content.Fields.Keys) { New-BoardsFieldOpInternal $name $Content.Fields[$name] }
+    if ($Bound.ContainsKey('Effort')) {
+        New-BoardsFieldOpInternal (Get-BoardsEffortFieldInternal $Project $Type) ([double]$Bound.Effort)
+    }
+    foreach ($extra in $Content.Extra) {
+        if ($extra.Name -ne 'System.WorkItemType') { New-BoardsFieldOpInternal $extra.Name $extra.Value }
+    }
+}
+
+function Edit-BoardsTagsInternal {
+    param([string] $Existing, [string[]] $Added, [string[]] $Removed)
+    $tags = New-Object Collections.Generic.List[string]
+    $remove = @($Removed | ForEach-Object { $_.Split(',') } | ForEach-Object { $_.Trim() } | Where-Object { $_ })
+    foreach ($tag in @($Existing.Split(';')) + @($Added | ForEach-Object { $_.Split(',') })) {
+        $tag = $tag.Trim()
+        if ($tag -and $remove -notcontains $tag -and @($tags.ToArray()) -notcontains $tag) { $tags.Add($tag) }
+    }
+    $tags.ToArray() -join '; '
+}
+
+function New-AzDoWorkItem {
+    <# .SYNOPSIS
+    Equivalent of: azdocli boards work-item create
+    #>
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory, Position = 0)] [string] $Type, [Parameter(Mandatory)] [string] $Title, [string] $Project,
+        [ValidateRange(1, 2147483647)] [int] $Parent, [string[]] $Task, [string] $Iteration, [string] $Area, [string] $Team,
+        [AllowEmptyString()] [string] $AssignedTo, $Effort, $OriginalEstimate, $RemainingWork, $CompletedWork,
+        [AllowEmptyString()] [string] $Description, [string] $DescriptionFile,
+        [AllowEmptyString()] [string] $AcceptanceCriteria, [string] $AcceptanceCriteriaFile,
+        [string[]] $Tag, [ValidateRange(1, 4)] [int] $Priority, [string[]] $Field, [string[]] $Attachment
+    )
+    $bound = @{} + $PSBoundParameters
+    $content = Get-BoardsContentInternal $bound
+    $proj = Resolve-AzDoProject $Project
+    $typeName = Resolve-BoardsTypeInternal $Type
+    Resolve-BoardsContentInternal $bound $content $proj
+    $ops = @(Get-BoardsFieldOpsInternal $content $bound $proj $typeName)
+    if ($Tag) { $ops += New-BoardsFieldOpInternal System.Tags (Edit-BoardsTagsInternal '' $Tag @()) }
+    if ($Parent) { $ops += New-BoardsRelationOpInternal System.LinkTypes.Hierarchy-Reverse (Get-BoardsWorkItemApiUrlInternal $Parent) $null }
+    $ops += $content.AttachmentOps
+    $created = Invoke-AzDoRequest -Method POST -Path (Get-BoardsProjectPathInternal $proj ('/_apis/wit/workitems/$' + (ConvertTo-AzDoSegment $typeName))) -Body $ops -JsonPatch
+    foreach ($taskTitle in $Task) {
+        $taskOps = @(New-BoardsFieldOpInternal System.Title $taskTitle)
+        foreach ($fieldName in @('System.IterationPath', 'System.AreaPath')) {
+            if ($null -ne $created.fields.$fieldName) { $taskOps += New-BoardsFieldOpInternal $fieldName $created.fields.$fieldName }
+        }
+        $taskOps += New-BoardsRelationOpInternal System.LinkTypes.Hierarchy-Reverse (Get-BoardsWorkItemApiUrlInternal $created.id) $null
+        try { Invoke-AzDoRequest -Method POST -Path (Get-BoardsProjectPathInternal $proj '/_apis/wit/workitems/$Task') -Body $taskOps -JsonPatch | Out-Null }
+        catch { throw "Created #$($created.id) but not its task '$taskTitle': $($_.Exception.Message)" }
+    }
+    if ($Task) {
+        try { $created = Get-BoardsWorkItemRawInternal $proj $created.id -Relations }
+        catch { throw "Created #$($created.id) and its tasks but could not read them back: $($_.Exception.Message)" }
+    }
+    ConvertTo-BoardsWorkItemInternal $created
+}

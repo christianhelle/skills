@@ -5,6 +5,64 @@ function Add-BoardsTestItem {
     Add-Route $Server -Pattern "/_apis/wit/workitems/$Id\?" -Body $item
 }
 
+Describe 'Work item creation' {
+    It 'resolves process effort and current sprint while preserving explicit fields and parent links' {
+        Reset-Test
+        Add-Route $Server -Pattern '/_apis/projects/proj\?' -Body @{ defaultTeam = @{ name = 'proj Team' } }
+        Add-Route $Server -Pattern '/proj Team/_apis/work/teamsettings/iterations\?.*timeframe=current' -Body @{ value = @(@{ id = 'i1'; path = 'proj\S1' }) }
+        Add-Route $Server -Pattern '/workitemtypes/User Story/fields\?' -Body @{ value = @(@{ referenceName = 'Microsoft.VSTS.Scheduling.StoryPoints' }) }
+        Add-Route $Server -Method POST -Pattern '/workitems/\$User Story\?' -Body @{ id = 40; fields = @{ 'System.Title' = 'Login' } }
+        $item = New-AzDoWorkItem user-story -Title Login -AssignedTo '@me' -Iteration '@current' -Area 'proj\Web' -Effort 5 -Tag 'ui, UI ,api' -Priority 2 -Parent 3 -Field 'Custom.Risk= high=1' -Description '<b>x</b>'
+        Assert-Equal 40 $item.id
+        $request = (Get-Requests $Server -Method POST -Pattern '/workitems/')[0]
+        $ops = Get-RequestJson $request
+        Assert-Equal 'application/json-patch+json' ($request.Headers['Content-Type'].Split(';')[0])
+        Assert-Equal 'test@example.com' ($ops | Where-Object path -eq '/fields/System.AssignedTo').value
+        Assert-Equal 5 ($ops | Where-Object path -eq '/fields/Microsoft.VSTS.Scheduling.StoryPoints').value
+        Assert-Equal 'proj\S1' ($ops | Where-Object path -eq '/fields/System.IterationPath').value
+        Assert-Equal 'ui; api' ($ops | Where-Object path -eq '/fields/System.Tags').value
+        Assert-Equal ' high=1' ($ops | Where-Object path -eq '/fields/Custom.Risk').value
+        Assert-Equal 'System.LinkTypes.Hierarchy-Reverse' $ops[-1].value.rel
+        Assert-Equal ((Get-AzDoContext).Organization + '/_apis/wit/workItems/3') $ops[-1].value.url
+    }
+
+    It 'validates content before requests and refuses effort when the process has no sizing field' {
+        Reset-Test
+        Assert-Throws { New-AzDoWorkItem bug -Title t -Effort -1 } -Like '*non-negative number*'
+        Assert-Throws { New-AzDoWorkItem bug -Title t -Field NoEquals } -Like '*REFERENCE_NAME=VALUE*'
+        Assert-Throws { New-AzDoWorkItem bug -Title t -Description a -DescriptionFile b } -Like '*-Description cannot be used with -DescriptionFile*'
+        Assert-Throws { New-AzDoWorkItem bug -Title t -Attachment missing.bin } -Like '*Failed to read*'
+        Assert-Equal 0 @(Get-Requests $Server).Count
+        Add-Route $Server -Pattern '/workitemtypes/Bug/fields\?' -Body @{ value = @(@{ referenceName = 'System.Title' }) }
+        Assert-Throws { New-AzDoWorkItem bug -Title t -Effort 1 } -Like '*no Effort, Story Points or Size field*'
+        Assert-Equal 0 @(Get-Requests $Server -Method POST).Count
+    }
+
+    It 'uploads attachments and creates child tasks sharing the new item area and iteration' {
+        Reset-Test
+        $description = Join-Path $env:AZDO_PWSH_HOME desc.html
+        $attachment = Join-Path $env:AZDO_PWSH_HOME log.txt
+        [IO.File]::WriteAllText($description, '<p>From file</p>')
+        [IO.File]::WriteAllBytes($attachment, [byte[]]@(1,2,3))
+        Add-Route $Server -Method POST -Pattern '/wit/attachments\?' -Body @{ url = "$($Server.BaseUrl)/org/_apis/wit/attachments/a1" }
+        Add-Route $Server -Method POST -Pattern '/workitems/\$Product Backlog Item\?' -Body @{ id = 50; fields = @{ 'System.IterationPath' = 'proj\S2'; 'System.AreaPath' = 'proj\A' } }
+        Add-Route $Server -Method POST -Pattern '/workitems/\$Task\?' -Body @{ id = 51 }
+        Add-BoardsTestItem -Id 50 -Fields @{ 'System.Title' = 'PBI' } -Relations @(@{ rel = 'System.LinkTypes.Hierarchy-Forward'; url = 'http://x/_apis/wit/workItems/51' })
+        Assert-Equal 1 @((New-AzDoWorkItem pbi -Title PBI -DescriptionFile $description -Attachment $attachment -Task 'Write tests').relations).Count
+        $upload = (Get-Requests $Server -Method POST -Pattern attachments)[0]
+        Assert-True ($upload.PathAndQuery.Contains('fileName=log.txt'))
+        Assert-Equal '1,2,3' ($upload.BodyBytes -join ',')
+        $ops = Get-RequestJson (Get-Requests $Server -Method POST -Pattern 'Product Backlog Item')[0]
+        Assert-Equal '<p>From file</p>' ($ops | Where-Object path -eq '/fields/System.Description').value
+        Assert-Equal 'AttachedFile' $ops[-1].value.rel
+        $tasks = Get-RequestJson (Get-Requests $Server -Method POST -Pattern '\$Task')[0]
+        Assert-Equal 'proj\S2' ($tasks | Where-Object path -eq '/fields/System.IterationPath').value
+        Assert-Equal 'proj\A' ($tasks | Where-Object path -eq '/fields/System.AreaPath').value
+        Add-Route $Server -Method POST -Pattern '/workitems/\$Task\?' -Status 400 -Body @{ message = 'bad' }
+        Assert-Throws { New-AzDoWorkItem pbi -Title PBI -Task T1 } -Like '*Created #50*task*T1*'
+    }
+}
+
 Describe 'Work item list and show' {
     It 'lists my items with escaped WIQL filters and reports unavailable details' {
         Reset-Test
