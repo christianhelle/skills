@@ -147,3 +147,96 @@ function Invoke-MigrationYamlPipelineGroupsItemInternal {
     $definition.variableGroups = $groups.ToArray()
     Invoke-MigrationWriteInternal $Context $Tracker @{ Method = 'PUT'; Path = $path; Body = $definition } | Out-Null
 }
+
+function Clear-MigrationDefinitionSecretsInternal {
+    param($Value, $Tracker)
+    if ($Value -is [System.Collections.IDictionary]) {
+        if ($Value.isSecret -eq $true) {
+            $Value.value = ''
+            $Tracker.Warnings += 'A secret pipeline variable was blanked; set it manually on the target'
+        }
+        if ($Value.authorization -and $Value.authorization.parameters -is [System.Collections.IDictionary]) {
+            foreach ($parameter in @($Value.authorization.parameters.Keys)) { $Value.authorization.parameters[$parameter] = '' }
+            $Tracker.Warnings += 'Pipeline authorization parameters were blanked; reconfigure them manually'
+        }
+        foreach ($key in @($Value.Keys)) {
+            if ($key -match '^(password|token|accessToken|clientSecret|privateKey|servicePrincipalKey)$' -and $Value[$key]) {
+                $Value[$key] = ''
+                $Tracker.Warnings += "A pipeline '$key' value was blanked; reconfigure it manually"
+            } else { Clear-MigrationDefinitionSecretsInternal $Value[$key] $Tracker }
+        }
+    } elseif ($Value -is [array]) {
+        foreach ($item in $Value) { Clear-MigrationDefinitionSecretsInternal $item $Tracker }
+    }
+}
+
+function Update-MigrationDefinitionRepositoriesInternal {
+    param($Value, $Context, $TargetRepos)
+    if ($Value -is [System.Collections.IDictionary]) {
+        if ($Value.type -eq 'TfsGit' -and $Value.id) {
+            $sourceId = [string]$Value.id
+            $targetId = $null
+            if ($Context.State.id_maps.repos) { $targetId = $Context.State.id_maps.repos[$sourceId] }
+            if (-not $targetId) { throw "Classic pipeline repository '$sourceId' has no target mapping" }
+            $target = @($TargetRepos | Where-Object { $_.id -eq $targetId })
+            if ($target.Count -ne 1 -or -not $target[0].name) { throw "Mapped target repository '$targetId' is not available" }
+            $Value.id = $targetId
+            if ($Value.Contains('name')) { $Value.name = $target[0].name }
+            if ($Value.Contains('url')) { $Value.url = Get-MigrationGitUrlInternal $Context.Target $target[0].name }
+        }
+        foreach ($key in @($Value.Keys)) { Update-MigrationDefinitionRepositoriesInternal $Value[$key] $Context $TargetRepos }
+    } elseif ($Value -is [array]) {
+        foreach ($item in $Value) { Update-MigrationDefinitionRepositoriesInternal $item $Context $TargetRepos }
+    }
+}
+
+function Invoke-MigrationClassicPipelinesPhaseInternal {
+    param($Context, $Summary)
+    $project = ConvertTo-AzDoSegment $Context.Source.Project
+    $items = New-Object 'Collections.Generic.List[object]'
+    foreach ($kind in @('build','release')) {
+        $options = @{ Session = $Context.Source.Session }
+        if ($kind -eq 'release') { $options.Service = 'vsrm'; $options.ApiVersion = '7.1-preview' }
+        $listed = @(Invoke-AzDoPagedRequest -Path "$project/_apis/$kind/definitions" @options)
+        $seen = @{}
+        foreach ($entry in $listed) {
+            [int]$id = 0
+            if (-not [int]::TryParse([string]$entry.id, [ref]$id) -or $id -lt 1 -or $seen.ContainsKey([string]$id)) { throw "Source classic $kind list contains an invalid or duplicate ID" }
+            $seen[[string]$id] = $true
+            $definition = Invoke-AzDoRequest -Path "$project/_apis/$kind/definitions/$id" @options
+            if ([string]$definition.id -ne [string]$id -or -not $definition.name) { throw "Source classic $kind definition '$id' has an invalid ID or name" }
+            if ($kind -eq 'build' -and ($definition.process.type -eq 2 -or $definition.process.yamlFilename)) { continue }
+            $items.Add(@{ Key = "$kind`:$id"; Data = @{ Kind = $kind; Definition = $definition } })
+        }
+    }
+    Invoke-MigrationItemsInternal $Context $Summary $items.ToArray() 'Invoke-MigrationClassicPipelineItemInternal'
+}
+
+function Invoke-MigrationClassicPipelineItemInternal {
+    param($Context, $Data, $Tracker)
+    $kind = $Data.Kind
+    $definition = ConvertTo-AzDoHashtable $Data.Definition
+    $id = [string]$definition.id
+    Clear-MigrationDefinitionSecretsInternal $definition $Tracker
+    $json = ConvertTo-Json -InputObject $definition -Depth 50 -Compress
+    if ($json -match '"(queue|pool|agentpool)"\s*:') { $Tracker.Warnings += "Classic $kind '$($definition.name)' references a pool or queue; verify it on the target" }
+    if ($json -match '"[^"]*(serviceconnection|serviceendpoint|connectedservice)[^"]*"\s*:') { $Tracker.Warnings += "Classic $kind '$($definition.name)' may reference service connections; verify them on the target" }
+    if ($json -match '"(task|taskId)"\s*:') { $Tracker.Warnings += "Classic $kind '$($definition.name)' references tasks or extensions; verify them on the target" }
+    if ($definition.triggers) { $Tracker.Warnings += "Classic $kind '$($definition.name)' retains triggers that may start runs on the target" }
+    if ($kind -eq 'release') { $Tracker.Warnings += "Classic release '$($definition.name)' may reference source artifacts; verify them on the target" }
+    $Tracker.Warnings += "Review classic $kind export '$($definition.name)' for unmarked sensitive values"
+    $file = "$kind-$id-" + (ConvertTo-MigrationSafeNameInternal $definition.name) + '.json'
+    Write-MigrationJsonInternal (Join-Path (Join-Path $Context.ProjectDir 'pipelines-classic') $file) $definition
+    if ($Context.DryRun) { return }
+    $targets = @(Get-MigrationRepositoriesInternal $Context.Target)
+    Update-MigrationDefinitionRepositoriesInternal $definition $Context $targets
+    $strip = @('_links','authoredBy','createdDate','draftOf','drafts','id','latestBuild','latestCompletedBuild','metrics','project','revision','uri','url')
+    if ($kind -eq 'release') { $strip = @('_links','createdBy','createdOn','id','isDeleted','lastRelease','modifiedBy','modifiedOn','projectReference','revision','url') }
+    foreach ($key in $strip) { $definition.Remove($key) }
+    $request = @{ Method = 'POST'; Path = (ConvertTo-AzDoSegment $Context.Target.Project) + "/_apis/$kind/definitions"; Body = $definition }
+    if ($kind -eq 'release') { $request.Service = 'vsrm'; $request.ApiVersion = '7.1-preview' }
+    $created = Invoke-MigrationWriteInternal $Context $Tracker $request
+    [int]$targetId = 0
+    if (-not [int]::TryParse([string]$created.id, [ref]$targetId) -or $targetId -lt 1) { throw "Created classic $kind '$id' returned no valid ID" }
+    Add-MigrationMapInternal $Tracker pipelines_classic "$kind`:$id" "$kind`:$targetId"
+}

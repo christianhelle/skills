@@ -299,6 +299,60 @@ Describe 'Migration YAML pipelines' {
     }
 }
 
+Describe 'Migration classic pipelines' {
+    It 'exports and recreates classic builds without secrets or source repository IDs' {
+        $out = Initialize-MigrationMappedRepositoryFixture
+        Add-Route $Server -Pattern '^/src/Old/_apis/build/definitions\?' -Body @{ value = @(
+            @{ id = 7; name = 'Classic' }, @{ id = 8; name = 'YAML' }
+        ) }
+        Add-Route $Server -Pattern '^/src/Old/_apis/build/definitions/7\?' -Body @{
+            id = 7; revision = 3; name = 'Classic'; process = @{ type = 1 }
+            repository = @{ id = 's-repo'; name = 'Web'; type = 'TfsGit'; url = 'http://source.invalid/repo' }
+            variables = @{ Secret = @{ isSecret = $true; value = 'do-not-export' }; Color = @{ value = 'blue' } }
+            queue = @{ id = 21; name = 'Source pool' }
+        }
+        Add-Route $Server -Pattern '^/src/Old/_apis/build/definitions/8\?' -Body @{ id = 8; name = 'YAML'; process = @{ type = 2; yamlFilename = '/pipeline.yml' } }
+        Add-Route $Server -Pattern '^/src/Old/_apis/release/definitions\?' -Body @{ value = @() }
+        Add-Route $Server -Method POST -Pattern '^/dst/New/_apis/build/definitions\?' -Body @{ id = 107 }
+        $result = Invoke-MigrationFixture @{ Phases = 'pipelines_classic'; OutputDir = $out; Resume = $true; Yes = $true }
+        $writes = @(Get-Requests $Server -Method POST -Pattern '/build/definitions\?')
+        Assert-Equal 1 $writes.Count
+        $body = Get-RequestJson $writes[0]
+        Assert-Equal 't-repo' $body.repository.id
+        Assert-Equal "$($Server.BaseUrl)/dst/New/_git/Web" $body.repository.url
+        Assert-Equal '' $body.variables.Secret.value
+        Assert-Equal 'blue' $body.variables.Color.value
+        Assert-True (-not $writes[0].Body.Contains('do-not-export'))
+        $file = Join-Path (Join-Path $result.OutputDirectory 'pipelines-classic') 'build-7-Classic.json'
+        Assert-True (-not ([IO.File]::ReadAllText($file)).Contains('do-not-export'))
+        Assert-True (@($result.Phases | Where-Object name -eq pipelines_classic)[0].warnings -like '*pool*')
+        $state = ConvertFrom-Json ([IO.File]::ReadAllText($result.StatePath))
+        Assert-Equal 'build:107' $state.id_maps.pipelines_classic.'build:7'
+    }
+
+    It 'blanks nested release secrets and authorization parameters in exports and writes' {
+        $out = Initialize-MigrationMappedRepositoryFixture
+        Add-Route $Server -Pattern '^/src/Old/_apis/build/definitions\?' -Body @{ value = @() }
+        Add-Route $Server -Pattern '^/src/Old/_apis/release/definitions\?' -Body @{ value = @(@{ id = 11; name = 'Release' }) }
+        Add-Route $Server -Pattern '^/src/Old/_apis/release/definitions/11\?' -Body @{
+            id = 11; revision = 2; name = 'Release'
+            environments = @(@{ name = 'Production'; variables = @{ Key = @{ isSecret = $true; value = 'release-secret' } } })
+            authorization = @{ scheme = 'servicePrincipal'; parameters = @{ servicePrincipalKey = 'authorization-secret'; tenant = 'tenant-secret' } }
+        }
+        Add-Route $Server -Method POST -Pattern '^/dst/New/_apis/release/definitions\?' -Body @{ id = 111 }
+        $result = Invoke-MigrationFixture @{ Phases = 'pipelines_classic'; OutputDir = $out; Resume = $true; Yes = $true }
+        $write = @(Get-Requests $Server -Method POST -Pattern '/release/definitions\?')[0]
+        Assert-True (-not $write.Body.Contains('release-secret'))
+        Assert-True (-not $write.Body.Contains('authorization-secret'))
+        Assert-True (-not $write.Body.Contains('tenant-secret'))
+        $file = Join-Path (Join-Path $result.OutputDirectory 'pipelines-classic') 'release-11-Release.json'
+        $export = [IO.File]::ReadAllText($file)
+        Assert-True (-not $export.Contains('release-secret'))
+        Assert-True (-not $export.Contains('authorization-secret'))
+        Assert-True (-not $export.Contains('tenant-secret'))
+    }
+}
+
 Describe 'Migration work items' {
     It 'uploads large attachments in bounded chunks and removes the local download' {
         $out = Initialize-MigrationFixture

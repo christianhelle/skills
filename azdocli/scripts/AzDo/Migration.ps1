@@ -19,6 +19,7 @@ $script:MigrationPhaseHandlers = @{
     wikis = 'Invoke-MigrationWikisPhaseInternal'
     prs = 'Invoke-MigrationPullRequestsPhaseInternal'
     pipelines_yaml = 'Invoke-MigrationYamlPipelinesPhaseInternal'
+    pipelines_classic = 'Invoke-MigrationClassicPipelinesPhaseInternal'
 }
 $script:MigrationFidelity = @{
     process = 'upstream export placeholder; process customizations are not imported'; project = 'recreated; compatible target process required'
@@ -36,6 +37,7 @@ $script:MigrationFidelity = @{
     wikis = 'project wiki Git refs copied to an empty target; code wikis are not migrated'
     prs = 'active pull requests recreated; closed pull requests and commits exported'
     pipelines_yaml = 'recreated against mapped repositories and variable groups; service connections need review'
+    pipelines_classic = 'classic builds and releases exported and recreated; secrets blanked; dependencies need review'
 }
 $script:MigrationDependencies = @{
     teams_configure = @{ Phase = 'teams_create'; Map = 'teams' }
