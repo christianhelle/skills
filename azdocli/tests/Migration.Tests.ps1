@@ -47,6 +47,28 @@ function Initialize-MigrationMappedRepositoryFixture {
     $out
 }
 
+Describe 'Migration project' {
+    It 'dry-runs all phases for empty projects without mutating the target' {
+        $out = Initialize-MigrationFixture
+        foreach ($group in @('areas','iterations')) {
+            Add-Route $Server -Pattern "^/src/Old/_apis/wit/classificationnodes/$group\?" -Body @{ name = 'Old' }
+            Add-Route $Server -Pattern "^/dst/New/_apis/wit/classificationnodes/$group\?" -Body @{ name = 'New' }
+        }
+        Add-Route $Server -Pattern '^/src/_apis/projects/Old/teams\?' -Body @{ value = @() }
+        Add-Route $Server -Pattern '^/dst/_apis/projects/New/teams\?' -Body @{ value = @() }
+        Add-Route $Server -Pattern '^/src/Old/_apis/git/repositories\?' -Body @{ value = @() }
+        Add-Route $Server -Pattern '^/dst/New/_apis/git/repositories\?' -Body @{ value = @() }
+        Add-Route $Server -Pattern '^/src/Old/_apis/wiki/wikis\?' -Body @{ value = @() }
+        Add-Route $Server -Method POST -Pattern '^/src/Old/_apis/wit/wiql\?' -Body @{ queryType = 'flat'; workItems = @() }
+        foreach ($route in @('distributedtask/variablegroups','serviceendpoint/endpoints','pipelines','build/definitions','release/definitions','testplan/plans')) {
+            Add-Route $Server -Pattern "^/src/Old/_apis/$route\?" -Body @{ value = @() }
+        }
+        $result = Invoke-MigrationFixture @{ OutputDir = $out; DryRun = $true }
+        Assert-Equal 19 @($result.Phases | Where-Object status -eq done).Count
+        Assert-Equal 0 @(Get-Requests $Server | Where-Object { $_.Method -in @('POST','PATCH','PUT','DELETE') -and $_.Path -like '/dst/*' }).Count
+    }
+}
+
 Describe 'Migration batch' {
     It 'applies manifest overrides and isolates project reports without target writes in dry-run' {
         $out = Initialize-MigrationFixture
