@@ -84,7 +84,7 @@ Describe 'Universal Package native download' {
             $dir = Join-Path $env:AZDO_PWSH_HOME 'download'
             $result = Save-AzDoUniversalPackage -Feed tools -Name cli -Version 1.2.3 -Path $dir
             Assert-Equal 2 $result.FileCount
-            Assert-Equal ('abc' * 100) ([IO.File]::ReadAllText((Join-Path $dir 'bin\tool.dll')))
+            Assert-Equal ('abc' * 100) ([IO.File]::ReadAllText((Join-Path (Join-Path $dir bin) tool.dll)))
             Assert-Equal 0 (Get-Item -LiteralPath (Join-Path $dir empty.txt)).Length
             Assert-True (Test-Path -LiteralPath (Join-Path $dir empty-dir) -PathType Container)
             foreach ($request in @(Get-Requests $Server -Pattern '/blobs/')) {
@@ -115,7 +115,7 @@ Describe 'Universal Package native download' {
             $dir = Join-Path $env:AZDO_PWSH_HOME filtered
             $result = Save-AzDoUniversalPackage -Feed tools -Name cli -Version 1.2.3 -Path $dir -FileFilter '*.dll'
             Assert-Equal 1 $result.FileCount
-            Assert-Equal 'datadata' ([IO.File]::ReadAllText((Join-Path $dir 'bin\tool.dll')))
+            Assert-Equal 'datadata' ([IO.File]::ReadAllText((Join-Path (Join-Path $dir bin) tool.dll)))
             Assert-True (-not (Test-Path -LiteralPath (Join-Path $dir ignored.txt)))
             Assert-Throws { Save-AzDoUniversalPackage -Feed tools -Name cli -Version 1.2.3 -Path $dir -FileFilter '*.exe' } -Like '*No files*match*'
         } finally { Remove-Item Env:\AZDO_PWSH_ALLOW_NONCLOUD -ErrorAction SilentlyContinue }

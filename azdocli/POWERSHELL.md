@@ -1,6 +1,6 @@
 # PowerShell backend
 
-The PowerShell backend is a pure PowerShell module that ships with this skill in `scripts/AzDo`, intended for enterprise-managed machines where azdocli cannot run. **Implementation is partial:** connection, repositories/PRs, pipelines/releases, projects/teams/processes, users and wiki are available. Boards/planning, package and migration workflows are not implemented yet. Use it only when [SKILL.md](SKILL.md#choosing-a-backend) says to, and do not substitute a missing function with a guessed REST call.
+The PowerShell backend is a pure PowerShell module that ships with this skill in `scripts/AzDo`, intended for enterprise-managed machines where azdocli cannot run. **Implementation is partial:** connection, repositories/PRs, pipelines/releases, artifact browsing and Universal Package download, projects/teams/processes, users and wiki are available. Boards/planning, package publishing and migration workflows are not implemented yet. Use it only when [SKILL.md](SKILL.md#choosing-a-backend) says to, and do not substitute a missing function with a guessed REST call.
 
 It needs:
 
@@ -68,7 +68,7 @@ The implemented domains have command maps and examples. Pending domains must con
 | Work items and planning | Not implemented |
 | Pipelines | [references/powershell/pipelines.md](references/powershell/pipelines.md) |
 | Classic releases | [references/powershell/releases.md](references/powershell/releases.md) |
-| Azure Artifacts | Not implemented; publishing also has an unresolved protocol gate |
+| Azure Artifacts | [references/powershell/artifacts.md](references/powershell/artifacts.md); publishing remains blocked |
 | Projects, teams, processes | [references/powershell/projects.md](references/powershell/projects.md) |
 | Users | [references/powershell/users.md](references/powershell/users.md) |
 | Wiki | [references/powershell/wiki.md](references/powershell/wiki.md) |
