@@ -9,6 +9,15 @@ function Set-PlanningSprintFixture {
 }
 
 Describe 'Sprint summaries' {
+    It 'keeps fractional estimates rather than rounding each item before summing' {
+        Reset-Test
+        Set-PlanningSprintFixture -Items @(
+            @{ id = 1; fields = @{ 'System.State' = 'Active'; 'Microsoft.VSTS.Scheduling.Effort' = 0.004 } },
+            @{ id = 2; fields = @{ 'System.State' = 'Active'; 'Microsoft.VSTS.Scheduling.Effort' = 0.004 } }
+        )
+        Assert-Equal 0.008 (Get-AzDoSprint).total.effort
+    }
+
     It 'orders states and totals effort and remaining work without dropping unrecognized states' {
         Reset-Test
         Set-PlanningSprintFixture -Items @(

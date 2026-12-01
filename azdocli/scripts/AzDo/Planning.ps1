@@ -400,8 +400,8 @@ function Get-AzDoSprint {
         }
         foreach ($target in @($summary[0], $total)) {
             $target.items++
-            $target.effort = [Math]::Round($target.effort + [double]$item.Effort, 2)
-            $target.remainingWork = [Math]::Round($target.remainingWork + [double]$item.RemainingWork, 2)
+            $target.effort += [double]$item.Effort
+            $target.remainingWork += [double]$item.RemainingWork
         }
     }
     [pscustomobject]@{
