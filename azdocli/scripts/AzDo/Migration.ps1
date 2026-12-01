@@ -16,6 +16,7 @@ $script:MigrationPhaseHandlers = @{
     wi_comments = 'Invoke-MigrationWorkItemCommentsPhaseInternal'
     wi_attachments = 'Invoke-MigrationWorkItemAttachmentsPhaseInternal'
     repos = 'Invoke-MigrationReposPhaseInternal'
+    wikis = 'Invoke-MigrationWikisPhaseInternal'
 }
 $script:MigrationFidelity = @{
     process = 'upstream export placeholder; process customizations are not imported'; project = 'recreated; compatible target process required'
@@ -30,6 +31,7 @@ $script:MigrationFidelity = @{
     wi_comments = 'reposted in order with original author and date annotations; deleted comments omitted'
     wi_attachments = 'streamed and chunked; supported inline references remapped; HTML responses refused'
     repos = 'all Git refs copied to empty targets without deletion; Git LFS objects are not migrated'
+    wikis = 'project wiki Git refs copied to an empty target; code wikis are not migrated'
 }
 $script:MigrationDependencies = @{
     teams_configure = @{ Phase = 'teams_create'; Map = 'teams' }

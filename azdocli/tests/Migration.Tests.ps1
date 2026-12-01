@@ -70,6 +70,97 @@ Describe 'Migration repositories' {
     }
 }
 
+Describe 'Migration project wiki' {
+    It 'copies the project wiki backing repository into an empty target wiki' {
+        $out = Initialize-MigrationFixture
+        $source = Join-Path $env:AZDO_PWSH_HOME 'wiki-source'
+        $target = Join-Path $env:AZDO_PWSH_HOME 'wiki-target.git'
+        $config = Join-Path $env:AZDO_PWSH_HOME 'wiki-git-config'
+        $names = @('GIT_CONFIG_GLOBAL','GIT_CONFIG_NOSYSTEM','GIT_ALLOW_PROTOCOL','GIT_CONFIG_COUNT')
+        $saved = @{}
+        foreach ($name in $names) { $saved[$name] = [Environment]::GetEnvironmentVariable($name, 'Process') }
+        try {
+            $env:GIT_CONFIG_GLOBAL = $config
+            $env:GIT_CONFIG_NOSYSTEM = '1'
+            $env:GIT_ALLOW_PROTOCOL = 'file'
+            $env:GIT_CONFIG_COUNT = '0'
+            & git init -q --initial-branch=wikiMaster $source
+            [IO.File]::WriteAllText((Join-Path $source 'Home.md'), 'wiki fixture')
+            & git -C $source add Home.md
+            & git -C $source -c user.name=Test -c user.email=test@example.com commit -q -m initial
+            if ($LASTEXITCODE) { throw 'git commit wiki fixture failed' }
+            & git init -q --bare $target
+            $sourceUrl = "$($Server.BaseUrl)/src/Old/_git/Old.wiki"
+            $targetUrl = "$($Server.BaseUrl)/dst/New/_git/New.wiki"
+            & git config --file $config ("url.$(([uri]$source).AbsoluteUri).insteadOf") $sourceUrl
+            & git config --file $config ("url.$(([uri]$target).AbsoluteUri).insteadOf") $targetUrl
+            Add-Route $Server -Pattern '^/src/Old/_apis/wiki/wikis\?' -Body @{ value = @(
+                @{ id = 'source-wiki'; repositoryId = 'source-wiki-repo'; name = 'Old.wiki'; type = 'projectWiki' },
+                @{ id = 'source-code-wiki'; repositoryId = 'code-repo'; name = 'Code'; type = 'codeWiki' }
+            ) }
+            Add-Route $Server -Pattern '^/dst/New/_apis/wiki/wikis\?' -Body @{ value = @(
+                @{ id = 'target-wiki'; repositoryId = 'target-wiki-repo'; name = 'New.wiki'; type = 'projectWiki' }
+            ) }
+            Add-Route $Server -Pattern '^/src/Old/_apis/git/repositories/source-wiki-repo\?' -Body @{ id = 'source-wiki-repo'; name = 'Old.wiki' }
+            Add-Route $Server -Pattern '^/dst/New/_apis/git/repositories/target-wiki-repo\?' -Body @{ id = 'target-wiki-repo'; name = 'New.wiki' }
+            $result = Invoke-MigrationFixture @{ Phases = 'wikis'; OutputDir = $out; Yes = $true }
+            $sourceRefs = @(& git -C $source for-each-ref '--format=%(refname) %(objectname)')
+            $targetRefs = @(& git --git-dir $target for-each-ref '--format=%(refname) %(objectname)')
+            Assert-Equal ($sourceRefs -join "`n") ($targetRefs -join "`n")
+            $state = ConvertFrom-Json ([IO.File]::ReadAllText($result.StatePath))
+            Assert-Equal 'target-wiki' $state.id_maps.wikis.'source-wiki'
+            Assert-Equal 0 @(Get-Requests $Server -Method POST -Pattern '/wikis\?').Count
+        } finally {
+            foreach ($name in $names) { [Environment]::SetEnvironmentVariable($name, $saved[$name], 'Process') }
+        }
+    }
+
+    It 'creates a missing project wiki but never overwrites its nonempty repository' {
+        $out = Initialize-MigrationFixture
+        $seed = Join-Path $env:AZDO_PWSH_HOME 'wiki-seed'
+        $target = Join-Path $env:AZDO_PWSH_HOME 'wiki-nonempty.git'
+        $config = Join-Path $env:AZDO_PWSH_HOME 'wiki-nonempty-config'
+        $names = @('GIT_CONFIG_GLOBAL','GIT_CONFIG_NOSYSTEM','GIT_ALLOW_PROTOCOL','GIT_CONFIG_COUNT')
+        $saved = @{}
+        foreach ($name in $names) { $saved[$name] = [Environment]::GetEnvironmentVariable($name, 'Process') }
+        try {
+            $env:GIT_CONFIG_GLOBAL = $config
+            $env:GIT_CONFIG_NOSYSTEM = '1'
+            $env:GIT_ALLOW_PROTOCOL = 'file'
+            $env:GIT_CONFIG_COUNT = '0'
+            & git init -q $seed
+            [IO.File]::WriteAllText((Join-Path $seed 'existing.md'), 'do not overwrite')
+            & git -C $seed add existing.md
+            & git -C $seed -c user.name=Test -c user.email=test@example.com commit -q -m existing
+            & git init -q --bare $target
+            & git -C $seed push -q $target HEAD:refs/heads/wikiMaster
+            if ($LASTEXITCODE) { throw 'git seed target failed' }
+            $before = @(& git --git-dir $target for-each-ref '--format=%(refname) %(objectname)') -join "`n"
+            $targetUrl = "$($Server.BaseUrl)/dst/New/_git/New.wiki"
+            & git config --file $config ("url.$(([uri]$target).AbsoluteUri).insteadOf") $targetUrl
+            $sourceWiki = @{ id = 'source-wiki'; repositoryId = 'source-repo'; name = 'Old.wiki'; type = 'projectWiki' }
+            $targetWiki = @{ id = 'target-wiki'; repositoryId = 'target-repo'; name = 'New.wiki'; type = 'projectWiki' }
+            Add-Route $Server -Pattern '^/src/Old/_apis/wiki/wikis\?' -Body @{ value = @($sourceWiki) }
+            Add-Route $Server -Pattern '^/dst/New/_apis/wiki/wikis\?' -Body @{ value = @($targetWiki) }
+            Add-Route $Server -Pattern '^/dst/New/_apis/wiki/wikis\?' -Body @{ value = @() } -Times 1
+            Add-Route $Server -Method POST -Pattern '^/dst/New/_apis/wiki/wikis\?' -Body $targetWiki
+            Add-Route $Server -Pattern '^/src/Old/_apis/git/repositories/source-repo\?' -Body @{ id = 'source-repo'; name = 'Old.wiki' }
+            Add-Route $Server -Pattern '^/dst/New/_apis/git/repositories/target-repo\?' -Body @{ id = 'target-repo'; name = 'New.wiki' }
+            Assert-Throws { Invoke-MigrationFixture @{ Phases = 'wikis'; OutputDir = $out; Yes = $true } } -Like '*finished with errors*'
+            $after = @(& git --git-dir $target for-each-ref '--format=%(refname) %(objectname)') -join "`n"
+            Assert-Equal $before $after
+            $creates = @(Get-Requests $Server -Method POST -Pattern '/wikis\?')
+            Assert-Equal 1 $creates.Count
+            Assert-Equal 'projectWiki' (Get-RequestJson $creates[0]).type
+            $state = ConvertFrom-Json ([IO.File]::ReadAllText((Join-Path $out 'Old\report.json')))
+            Assert-Equal 'target-wiki' $state.id_maps.wikis.'source-wiki'
+            Assert-True (@($state.phases | Where-Object name -eq wikis)[0].error -like '*not empty*')
+        } finally {
+            foreach ($name in $names) { [Environment]::SetEnvironmentVariable($name, $saved[$name], 'Process') }
+        }
+    }
+}
+
 Describe 'Migration work items' {
     It 'uploads large attachments in bounded chunks and removes the local download' {
         $out = Initialize-MigrationFixture

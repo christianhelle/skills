@@ -159,3 +159,75 @@ function Invoke-MigrationRepositoryTransferItemInternal {
     $target = Get-MigrationGitUrlInternal $Context.Target $Data.TargetName
     Invoke-MigrationGitTransferInternal $Context $Tracker $source $target
 }
+
+function Get-MigrationWikisInternal {
+    param($Connection)
+    Invoke-AzDoPagedRequest -Path ((ConvertTo-AzDoSegment $Connection.Project) + '/_apis/wiki/wikis') -Session $Connection.Session
+}
+
+function Get-MigrationWikiRepositoryInternal {
+    param($Connection, [string] $Id)
+    $path = (ConvertTo-AzDoSegment $Connection.Project) + '/_apis/git/repositories/' + (ConvertTo-AzDoSegment $Id)
+    $repo = Invoke-AzDoRequest -Path $path -Session $Connection.Session
+    if (-not $repo.id -or $repo.id -ne $Id -or -not $repo.name) { throw "Wiki repository '$Id' could not be resolved" }
+    $repo
+}
+
+function Invoke-MigrationWikisPhaseInternal {
+    param($Context, $Summary)
+    $all = @(Get-MigrationWikisInternal $Context.Source)
+    $source = @($all | Where-Object type -eq projectWiki)
+    if (@($all | Where-Object type -eq codeWiki).Count) { $Summary.warnings += 'Published code wikis are not migrated' }
+    if ($source.Count -gt 1) { throw 'The source has multiple project wikis; refusing to choose one' }
+    if (-not $source.Count) { return }
+    $wiki = $source[0]
+    if (-not $wiki.id -or -not $wiki.repositoryId) { throw 'The source project wiki is missing its wiki or repository ID' }
+    $existing = @()
+    if ($Context.TargetProject) { $existing = @(Get-MigrationWikisInternal $Context.Target | Where-Object type -eq projectWiki) }
+    if ($existing.Count -gt 1) { throw 'The target has multiple project wikis; refusing to choose one' }
+    $target = $null
+    if ($existing.Count) { $target = $existing[0] }
+    Invoke-MigrationItemsInternal $Context $Summary @(@{
+        Key = 'create:' + $wiki.id; Data = @{ Wiki = $wiki; Existing = $target }
+    }) 'Invoke-MigrationWikiCreateItemInternal'
+    if ($Summary.items_failed) { return }
+    $targetWikiId = $Context.State.id_maps.wikis[[string]$wiki.id]
+    $targetRepoId = $Context.State.id_maps.wiki_repos[[string]$wiki.repositoryId]
+    if (-not $targetWikiId -or -not $targetRepoId) { throw 'The project wiki has no saved target mapping' }
+    if (-not $Context.DryRun) {
+        $matches = @(Get-MigrationWikisInternal $Context.Target | Where-Object { $_.id -eq $targetWikiId -and $_.repositoryId -eq $targetRepoId -and $_.type -eq 'projectWiki' })
+        if ($matches.Count -ne 1) { throw "Mapped target project wiki '$targetWikiId' is not available" }
+    }
+    Invoke-MigrationItemsInternal $Context $Summary @(@{
+        Key = 'transfer:' + $wiki.id; Data = @{ SourceRepoId = $wiki.repositoryId; TargetRepoId = $targetRepoId }
+    }) 'Invoke-MigrationWikiTransferItemInternal'
+}
+
+function Invoke-MigrationWikiCreateItemInternal {
+    param($Context, $Data, $Tracker)
+    $target = $Data.Existing
+    if (-not $target -and $Context.DryRun) {
+        Add-MigrationMapInternal $Tracker wikis $Data.Wiki.id ('planned:' + $Data.Wiki.id)
+        Add-MigrationMapInternal $Tracker wiki_repos $Data.Wiki.repositoryId ('planned:' + $Data.Wiki.repositoryId)
+        return
+    }
+    if (-not $target) {
+        $target = Invoke-MigrationWriteInternal $Context $Tracker @{
+            Method = 'POST'; Path = (ConvertTo-AzDoSegment $Context.Target.Project) + '/_apis/wiki/wikis'
+            Body = @{ name = $Context.Target.Project; projectId = $Context.TargetProject.id; type = 'projectWiki' }
+        }
+    }
+    if ($target.type -ne 'projectWiki' -or -not $target.id -or -not $target.repositoryId) { throw 'Target project wiki is missing its wiki or repository ID' }
+    Add-MigrationMapInternal $Tracker wikis $Data.Wiki.id $target.id
+    Add-MigrationMapInternal $Tracker wiki_repos $Data.Wiki.repositoryId $target.repositoryId
+}
+
+function Invoke-MigrationWikiTransferItemInternal {
+    param($Context, $Data, $Tracker)
+    if ($Context.DryRun) { return }
+    $sourceRepo = Get-MigrationWikiRepositoryInternal $Context.Source $Data.SourceRepoId
+    $targetRepo = Get-MigrationWikiRepositoryInternal $Context.Target $Data.TargetRepoId
+    $source = Get-MigrationGitUrlInternal $Context.Source $sourceRepo.name
+    $target = Get-MigrationGitUrlInternal $Context.Target $targetRepo.name
+    Invoke-MigrationGitTransferInternal $Context $Tracker $source $target
+}
