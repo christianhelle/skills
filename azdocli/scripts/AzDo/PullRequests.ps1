@@ -283,6 +283,113 @@ function Get-PrValuesInternal {
     if ($null -ne $Data -and $Data.PSObject.Properties['value']) { $Data.value }
 }
 
+function Get-AzDoPullRequestCommit {
+    <# .SYNOPSIS
+    Equivalent of: azdocli repos pr commits
+    #>
+    [CmdletBinding()]
+    param([Parameter(Mandatory)] [string] $Repo, [Parameter(Mandatory)] [string] $Id, [string] $Project)
+    $ctx = New-PrContextInternal $Project $Repo $Id
+    Get-PrValuesInternal (Invoke-AzDoRequest -Path ($ctx.Path + '/commits'))
+}
+
+function Get-AzDoPullRequestWorkItem {
+    <# .SYNOPSIS
+    Equivalent of: azdocli repos pr work-item list
+    #>
+    [CmdletBinding()]
+    param([Parameter(Mandatory)] [string] $Repo, [Parameter(Mandatory)] [string] $Id, [string] $Project)
+    $ctx = New-PrContextInternal $Project $Repo $Id
+    foreach ($ref in (Get-PrValuesInternal (Invoke-AzDoRequest -Path ($ctx.Path + '/workitems')))) {
+        try { $item = Invoke-AzDoRequest -Path ((ConvertTo-AzDoSegment $ctx.Project) + '/_apis/wit/workitems/' + (ConvertTo-AzDoSegment $ref.id)) }
+        catch { Write-Warning "Failed to get details for work item $($ref.id): $($_.Exception.Message)"; continue }
+        [pscustomobject]@{
+            Id = $item.id; Type = $item.fields.'System.WorkItemType'
+            State = $item.fields.'System.State'; Title = $item.fields.'System.Title'
+        }
+    }
+}
+
+function ConvertTo-PrWorkItemIdsInternal {
+    param([string[]] $WorkItem)
+    $ids = New-Object Collections.ArrayList
+    foreach ($entry in $WorkItem) {
+        foreach ($part in $entry.Split(',')) {
+            $part = $part.Trim()
+            if (-not $part) { continue }
+            if ($part -notmatch '^\d+$') { throw "Invalid work item ID '$part', must be a number" }
+            [void]$ids.Add([int]$part)
+        }
+    }
+    if (-not $ids.Count) { throw 'At least one -WorkItem must be provided' }
+    $ids.ToArray()
+}
+
+function Get-PrArtifactUrlInternal {
+    param($Context)
+    if (-not $Context.ProjectId) { throw 'Repository response did not include its project ID; cannot construct a work-item artifact link' }
+    'vstfs:///Git/PullRequestId/' + $Context.ProjectId + '%2F' + $Context.RepositoryId + '%2F' + $Context.Id
+}
+
+function Find-PrArtifactRelationInternal {
+    param($WorkItem, [string] $ArtifactUrl)
+    $wanted = $ArtifactUrl.ToLowerInvariant().Replace('%2f', '/')
+    $relations = @($WorkItem.relations)
+    for ($i = 0; $i -lt $relations.Count; $i++) {
+        if ($relations[$i].rel -eq 'ArtifactLink' -and ([string]$relations[$i].url).ToLowerInvariant().Replace('%2f', '/') -eq $wanted) { return $i }
+    }
+    -1
+}
+
+function Add-AzDoPullRequestWorkItem {
+    <# .SYNOPSIS
+    Equivalent of: azdocli repos pr work-item add
+    #>
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)] [string] $Repo, [Parameter(Mandatory)] [string] $Id,
+        [Parameter(Mandatory)] [string[]] $WorkItem, [string] $Project
+    )
+    $ids = @(ConvertTo-PrWorkItemIdsInternal $WorkItem)
+    $ctx = New-PrContextInternal $Project $Repo $Id
+    $url = Get-PrArtifactUrlInternal $ctx
+    foreach ($wi in $ids) {
+        $path = (ConvertTo-AzDoSegment $ctx.Project) + '/_apis/wit/workitems/' + $wi
+        $existing = Invoke-AzDoRequest -Path $path -Query @{ '$expand' = 'Relations' }
+        if ((Find-PrArtifactRelationInternal $existing $url) -ge 0) { Write-Warning "Work item $wi is already linked to pull request $($ctx.Id)"; continue }
+        Invoke-AzDoRequest -Method PATCH -Path $path -JsonPatch -Body @(
+            @{ op = 'add'; path = '/relations/-'; value = @{ rel = 'ArtifactLink'; url = $url; attributes = @{ name = 'Pull Request' } } }
+        )
+    }
+}
+
+function Remove-AzDoPullRequestWorkItem {
+    <# .SYNOPSIS
+    Equivalent of: azdocli repos pr work-item remove
+    #>
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)] [string] $Repo, [Parameter(Mandatory)] [string] $Id,
+        [Parameter(Mandatory)] [string[]] $WorkItem, [string] $Project
+    )
+    $ids = @(ConvertTo-PrWorkItemIdsInternal $WorkItem)
+    $ctx = New-PrContextInternal $Project $Repo $Id
+    $url = Get-PrArtifactUrlInternal $ctx
+    $unlinked = New-Object Collections.ArrayList
+    foreach ($wi in $ids) {
+        $path = (ConvertTo-AzDoSegment $ctx.Project) + '/_apis/wit/workitems/' + $wi
+        $existing = Invoke-AzDoRequest -Path $path -Query @{ '$expand' = 'Relations' }
+        $index = Find-PrArtifactRelationInternal $existing $url
+        if ($index -lt 0) { [void]$unlinked.Add($wi); continue }
+        $ops = @()
+        if ($null -ne $existing.rev) { $ops += @{ op = 'test'; path = '/rev'; value = $existing.rev } }
+        $ops += @{ op = 'remove'; path = "/relations/$index" }
+        Invoke-AzDoRequest -Method PATCH -Path $path -Body $ops -JsonPatch
+    }
+    if ($unlinked.Count -eq 1) { throw "Work item $($unlinked[0]) is not linked to pull request $($ctx.Id)" }
+    if ($unlinked.Count -gt 1) { throw "Work items $($unlinked -join ', ') are not linked to pull request $($ctx.Id)" }
+}
+
 function New-PrContextInternal {
     param([string] $Project, [string] $Repo, [string] $Id)
     $number = ConvertTo-PrIdInternal $Id

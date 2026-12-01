@@ -84,6 +84,56 @@ Describe 'Pull request review and discussion' {
     }
 }
 
+Describe 'Pull request commits and work items' {
+    It 'lists commits and linked work-item details while reporting inaccessible items' {
+        Reset-Test
+        Add-PrTestRepositories
+        Add-Route $Server -Pattern '/r1/pullRequests/123/commits\?' -Body @{ value = @(@{ commitId = 'c1' }) }
+        Assert-Equal 'c1' @(Get-AzDoPullRequestCommit -Repo api -Id 123)[0].commitId
+        Add-Route $Server -Pattern '/r1/pullRequests/123/workitems\?' -Body @{ value = @(@{ id = '42' }, @{ id = '43' }) }
+        Add-Route $Server -Pattern '/wit/workitems/42\?' -Body @{ id = 42; fields = @{ 'System.WorkItemType' = 'Bug'; 'System.State' = 'New'; 'System.Title' = 'Crash' } }
+        Add-Route $Server -Pattern '/wit/workitems/43\?' -Status 404 -Body @{ message = 'gone' }
+        $warnings = @()
+        $rows = @(Get-AzDoPullRequestWorkItem -Repo api -Id 123 -WarningVariable warnings -WarningAction SilentlyContinue)
+        Assert-Equal 1 $rows.Count
+        Assert-Equal 'Bug|New|Crash' ("$($rows[0].Type)|$($rows[0].State)|$($rows[0].Title)")
+        Assert-True (($warnings -join '') -like '*work item 43*')
+    }
+
+    It 'links comma-separated items and preserves an existing equivalent artifact link' {
+        Reset-Test
+        Add-PrTestRepositories
+        Add-Route $Server -Pattern '/wit/workitems/42\?' -Body @{ id = 42; relations = @(@{ rel = 'ArtifactLink'; url = 'VSTFS:///Git/PullRequestId/p1/r1/123' }) }
+        Add-Route $Server -Pattern '/wit/workitems/43\?' -Body @{ id = 43; relations = @() }
+        Add-Route $Server -Method PATCH -Pattern '/wit/workitems/43\?' -Body @{ id = 43 }
+        Add-AzDoPullRequestWorkItem -Repo api -Id 123 -WorkItem '42,43' -WarningAction SilentlyContinue | Out-Null
+        $requests = @(Get-Requests $Server -Method PATCH)
+        Assert-Equal 1 $requests.Count
+        $ops = @(Get-RequestJson $requests[0])
+        Assert-Equal 'add' $ops[0].op
+        Assert-Equal '/relations/-' $ops[0].path
+        Assert-Equal 'vstfs:///Git/PullRequestId/p1%2Fr1%2F123' $ops[0].value.url
+        Assert-Equal 'Pull Request' $ops[0].value.attributes.name
+        Assert-True ($requests[0].Headers['Content-Type'] -like 'application/json-patch+json*')
+    }
+
+    It 'removes only the matching relation and reports items that were not linked' {
+        Reset-Test
+        Add-PrTestRepositories
+        Add-Route $Server -Pattern '/wit/workitems/42\?' -Body @{ id = 42; relations = @(
+            @{ rel = 'Related'; url = 'other' },
+            @{ rel = 'ArtifactLink'; url = 'vstfs:///Git/PullRequestId/p1%2Fr1%2F123' }
+        ) }
+        Add-Route $Server -Pattern '/wit/workitems/43\?' -Body @{ id = 43; relations = @() }
+        Add-Route $Server -Method PATCH -Pattern '/wit/workitems/42\?' -Body @{ id = 42 }
+        Assert-Throws { Remove-AzDoPullRequestWorkItem -Repo api -Id 123 -WorkItem 42,43 } -Like '*Work item 43 is not linked*'
+        $ops = @(Get-RequestJson (Get-Requests $Server -Method PATCH)[0])
+        Assert-Equal 'remove' $ops[0].op
+        Assert-Equal '/relations/1' $ops[0].path
+        Assert-Throws { Add-AzDoPullRequestWorkItem -Repo api -Id 123 -WorkItem invalid } -Like '*Invalid work item ID*'
+    }
+}
+
 Describe 'Pull request lifecycle' {
     It 'creates a draft with reviewers labels and work items then enables auto-complete' {
         Reset-Test
