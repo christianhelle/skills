@@ -65,6 +65,25 @@ Describe 'Migration test plans' {
 }
 
 Describe 'Migration variable groups' {
+    It 'retains secret warnings for completed items when a failed phase is resumed' {
+        $out = Initialize-MigrationFixture
+        $first = @{ id = 1; name = 'Shared'; type = 'Vsts'; variables = @{ password = @{ isSecret = $true; value = 'secret' } } }
+        Add-Route $Server -Pattern '^/src/Old/_apis/distributedtask/variablegroups\?' -Body @{ value = @(
+            $first, @{ id = 2; name = 'Vault'; type = 'AzureKeyVault'; variables = @{} }
+        ) }
+        Add-Route $Server -Method POST -Pattern '^/dst/_apis/distributedtask/variablegroups\?' -Body @{ id = 50 }
+        Assert-Throws { Invoke-MigrationFixture @{ Phases = 'variable_groups'; OutputDir = $out; Yes = $true } } -Like '*finished with errors*'
+        Assert-Equal 1 @(Get-Requests $Server -Method POST).Count
+        Add-Route $Server -Pattern '^/src/Old/_apis/distributedtask/variablegroups\?' -Body @{ value = @(
+            $first, @{ id = 2; name = 'Vault'; type = 'Vsts'; variables = @{} }
+        ) }
+        $result = Invoke-MigrationFixture @{ Phases = 'variable_groups'; OutputDir = $out; Yes = $true; Resume = $true }
+        Assert-Equal 2 @(Get-Requests $Server -Method POST).Count
+        $phase = @($result.Phases | Where-Object name -eq variable_groups)[0]
+        Assert-Equal 1 @($phase.warnings | Where-Object { $_ -like '*secret*password*' }).Count
+        Assert-True ([IO.File]::ReadAllText($result.ReportPath).Contains("Blanked secret 'password'"))
+    }
+
     It 'blanks secrets in exports and writes while binding groups to the target project and resuming safely' {
         $out = Initialize-MigrationFixture
         Add-Route $Server -Pattern '^/src/Old/_apis/distributedtask/variablegroups\?' -Body @{ value = @(

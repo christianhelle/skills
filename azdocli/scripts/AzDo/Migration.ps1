@@ -137,7 +137,11 @@ function Invoke-MigrationItemsInternal {
         $Summary.items_total++
         $key = [string]$item.Key
         $pending = $phase + ':' + $key
-        if ($done.ContainsKey($key)) { $Summary.items_done++; continue }
+        if ($done.ContainsKey($key)) {
+            $Summary.items_done++
+            foreach ($warning in $done[$key].warnings) { $Summary.warnings += $warning }
+            continue
+        }
         if ($Context.State.pending_creations.ContainsKey($pending)) {
             Add-MigrationErrorInternal $Summary "$key`: the outcome of an earlier write is unknown; inspect the target and reconcile pending_creations '$pending' before resuming"
             if ($Context.FailFast) { break }
@@ -151,7 +155,7 @@ function Invoke-MigrationItemsInternal {
         $failed = $false
         try {
             & $Worker $Context $item.Data $tracker | Out-Null
-            $done[$key] = $true
+            $done[$key] = @{ warnings = @($tracker.Warnings) }
             $Summary.items_done++
             $Context.State.pending_creations.Remove($pending)
         } catch {
