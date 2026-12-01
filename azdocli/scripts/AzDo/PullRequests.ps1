@@ -146,6 +146,138 @@ function Get-PrVoteLabelInternal {
     'no vote'
 }
 
+function Get-AzDoPullRequestReviewer {
+    <# .SYNOPSIS
+    Equivalent of: azdocli repos pr reviewers list
+    #>
+    [CmdletBinding()]
+    param([Parameter(Mandatory)] [string] $Repo, [Parameter(Mandatory)] [string] $Id, [string] $Project)
+    $ctx = New-PrContextInternal $Project $Repo $Id
+    foreach ($reviewer in (Get-PrValuesInternal (Invoke-AzDoRequest -Path ($ctx.Path + '/reviewers')))) {
+        $name = $reviewer.displayName
+        if (-not $name) { $name = $reviewer.uniqueName }
+        if (-not $name) { $name = $reviewer.id }
+        [pscustomobject]@{ Id = $reviewer.id; Name = $name; Vote = Get-PrVoteLabelInternal $reviewer.vote; IsRequired = [bool]$reviewer.isRequired }
+    }
+}
+
+function Add-AzDoPullRequestReviewer {
+    <# .SYNOPSIS
+    Equivalent of: azdocli repos pr reviewers add
+    #>
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)] [string] $Repo, [Parameter(Mandatory)] [string] $Id,
+        [Parameter(Mandatory)] [string[]] $Reviewer, [switch] $Required, [string] $Project
+    )
+    $ctx = New-PrContextInternal $Project $Repo $Id
+    foreach ($entry in $Reviewer) {
+        $identity = (Resolve-AzDoIdentity $entry).Id
+        Invoke-AzDoRequest -Method PUT -Path ($ctx.Path + '/reviewers/' + (ConvertTo-AzDoSegment $identity)) -Body @{ id = $identity; isRequired = [bool]$Required }
+    }
+}
+
+function Remove-AzDoPullRequestReviewer {
+    <# .SYNOPSIS
+    Equivalent of: azdocli repos pr reviewers remove
+    #>
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)] [string] $Repo, [Parameter(Mandatory)] [string] $Id,
+        [Parameter(Mandatory)] [string] $Reviewer, [string] $Project
+    )
+    $ctx = New-PrContextInternal $Project $Repo $Id
+    $identity = (Resolve-AzDoIdentity $Reviewer).Id
+    Invoke-AzDoRequest -Method DELETE -Path ($ctx.Path + '/reviewers/' + (ConvertTo-AzDoSegment $identity))
+}
+
+function Set-AzDoPullRequestVote {
+    <# .SYNOPSIS
+    Equivalent of: azdocli repos pr reviewers vote
+    #>
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)] [string] $Repo, [Parameter(Mandatory)] [string] $Id,
+        [Parameter(Mandatory)] [ValidateSet('approve', 'approve-with-suggestions', 'reset', 'wait-for-author', 'reject')] [string] $Vote,
+        [string] $Project
+    )
+    $ctx = New-PrContextInternal $Project $Repo $Id
+    $me = (Get-AzDoCurrentUser).Id
+    $votes = @{ approve = 10; 'approve-with-suggestions' = 5; reset = 0; 'wait-for-author' = -5; reject = -10 }
+    Invoke-AzDoRequest -Method PUT -Path ($ctx.Path + '/reviewers/' + (ConvertTo-AzDoSegment $me)) -Body @{ id = $me; vote = $votes[$Vote] }
+}
+
+function Get-AzDoPullRequestThread {
+    <# .SYNOPSIS
+    Equivalent of: azdocli repos pr threads
+    #>
+    [CmdletBinding()]
+    param([Parameter(Mandatory)] [string] $Repo, [Parameter(Mandatory)] [string] $Id, [switch] $All, [string] $Project)
+    $ctx = New-PrContextInternal $Project $Repo $Id
+    $statuses = @{ active = 'active'; fixed = 'fixed'; wontFix = "won't fix"; closed = 'closed'; byDesign = 'by design'; pending = 'pending' }
+    foreach ($thread in (Get-PrValuesInternal (Invoke-AzDoRequest -Path ($ctx.Path + '/threads')))) {
+        if (-not $All -and -not (Test-PrVisibleThreadInternal $thread)) { continue }
+        $location = $null
+        if ($thread.threadContext.filePath) {
+            $location = $thread.threadContext.filePath
+            $position = $thread.threadContext.rightFileStart
+            if (-not $position) { $position = $thread.threadContext.leftFileStart }
+            if ($position.line) { $location += ':' + $position.line }
+        }
+        $status = $statuses[[string]$thread.status]
+        if (-not $status) { $status = 'unknown' }
+        [pscustomobject]@{ Id = $thread.id; Status = $status; Location = $location; Comments = @($thread.comments); Thread = $thread }
+    }
+}
+
+function Add-AzDoPullRequestComment {
+    <# .SYNOPSIS
+    Equivalent of: azdocli repos pr comment add
+    #>
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)] [string] $Repo, [Parameter(Mandatory)] [string] $Id,
+        [Parameter(Mandatory)] [string] $Message, [string] $File, [int] $Line, [string] $Project
+    )
+    $hasFile = $PSBoundParameters.ContainsKey('File')
+    $hasLine = $PSBoundParameters.ContainsKey('Line')
+    if ($hasFile -ne $hasLine) { throw '-File and -Line must be provided together' }
+    if ($hasLine -and $Line -lt 1) { throw '-Line must be 1 or greater' }
+    $body = @{ comments = @(@{ content = $Message; commentType = 'text' }); status = 'active' }
+    if ($hasFile) { $body.threadContext = @{ filePath = $File; rightFileStart = @{ line = $Line; offset = 1 }; rightFileEnd = @{ line = $Line; offset = 1 } } }
+    $ctx = New-PrContextInternal $Project $Repo $Id
+    Invoke-AzDoRequest -Method POST -Path ($ctx.Path + '/threads') -Body $body
+}
+
+function Add-AzDoPullRequestReply {
+    <# .SYNOPSIS
+    Equivalent of: azdocli repos pr comment reply
+    #>
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)] [string] $Repo, [Parameter(Mandatory)] [string] $Id,
+        [Parameter(Mandatory)] [int] $Thread, [Parameter(Mandatory)] [string] $Message, [string] $Project
+    )
+    $ctx = New-PrContextInternal $Project $Repo $Id
+    Invoke-AzDoRequest -Method POST -Path ($ctx.Path + '/threads/' + $Thread + '/comments') -Body @{ content = $Message; commentType = 'text'; parentCommentId = 1 }
+}
+
+function Set-AzDoPullRequestThreadStatus {
+    <# .SYNOPSIS
+    Equivalent of: azdocli repos pr comment resolve
+    #>
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)] [string] $Repo, [Parameter(Mandatory)] [string] $Id,
+        [Parameter(Mandatory)] [int] $Thread,
+        [ValidateSet('fixed', 'wont-fix', 'closed', 'by-design', 'active', 'pending')] [string] $Status = 'fixed',
+        [string] $Project
+    )
+    $ctx = New-PrContextInternal $Project $Repo $Id
+    $statuses = @{ fixed = 'fixed'; 'wont-fix' = 'wontFix'; closed = 'closed'; 'by-design' = 'byDesign'; active = 'active'; pending = 'pending' }
+    Invoke-AzDoRequest -Method PATCH -Path ($ctx.Path + '/threads/' + $Thread) -Body @{ status = $statuses[$Status] }
+}
+
 function Get-PrValuesInternal {
     param($Data)
     if ($null -ne $Data -and $Data.PSObject.Properties['value']) { $Data.value }

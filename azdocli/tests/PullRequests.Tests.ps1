@@ -15,6 +15,75 @@ function New-PrTestPullRequest {
     $pr
 }
 
+Describe 'Pull request review and discussion' {
+    It 'lists reviewers with vote labels and preserves required status' {
+        Reset-Test
+        Add-PrTestRepositories
+        Add-Route $Server -Pattern '/r1/pullRequests/123/reviewers\?' -Body @{ value = @(
+            @{ id = 'a'; displayName = 'Alice'; vote = 10; isRequired = $true },
+            @{ id = 'b'; uniqueName = 'bob@example.com'; vote = -5 }
+        ) }
+        $rows = @(Get-AzDoPullRequestReviewer -Repo api -Id 123)
+        Assert-Equal 'approved|waiting for author' (($rows | ForEach-Object { $_.Vote }) -join '|')
+        Assert-Equal 'Alice|bob@example.com' (($rows | ForEach-Object { $_.Name }) -join '|')
+        Assert-True $rows[0].IsRequired
+    }
+
+    It 'adds required reviewers removes one and casts my vote' {
+        Reset-Test
+        Add-PrTestRepositories
+        Add-Route $Server -Method PUT -Pattern '/r1/pullRequests/123/reviewers/' -Body @{ id = 'reviewer' }
+        Add-Route $Server -Method DELETE -Pattern '/r1/pullRequests/123/reviewers/' -Status 204
+        $other = '22222222-2222-2222-2222-222222222222'
+        Add-AzDoPullRequestReviewer -Repo api -Id 123 -Reviewer '@me',$other -Required | Out-Null
+        Remove-AzDoPullRequestReviewer -Repo api -Id 123 -Reviewer $other | Out-Null
+        Set-AzDoPullRequestVote -Repo api -Id 123 -Vote wait-for-author | Out-Null
+        $puts = @(Get-Requests $Server -Method PUT)
+        Assert-Equal 3 $puts.Count
+        Assert-True (Get-RequestJson $puts[0]).isRequired
+        Assert-Equal (-5) (Get-RequestJson $puts[2]).vote
+        Assert-True ($puts[2].Path.EndsWith('/11111111-1111-1111-1111-111111111111'))
+        Assert-True ((Get-Requests $Server -Method DELETE)[0].Path.EndsWith("/$other"))
+    }
+
+    It 'filters system and deleted threads and reports file anchors' {
+        Reset-Test
+        Add-PrTestRepositories
+        Add-Route $Server -Pattern '/r1/pullRequests/123/threads\?' -Body @{ value = @(
+            @{ id = 1; status = 'wontFix'; threadContext = @{ filePath = '/src/a'; leftFileStart = @{ line = 3 } }; comments = @(@{ commentType = 'text'; content = 'hi' }) },
+            @{ id = 2; comments = @(@{ commentType = 'system' }) },
+            @{ id = 3; isDeleted = $true; comments = @(@{ commentType = 'text' }) }
+        ) }
+        $rows = @(Get-AzDoPullRequestThread -Repo api -Id 123)
+        Assert-Equal 1 $rows.Count
+        Assert-Equal "won't fix" $rows[0].Status
+        Assert-Equal '/src/a:3' $rows[0].Location
+        Assert-Equal 3 @(Get-AzDoPullRequestThread -Repo api -Id 123 -All).Count
+    }
+
+    It 'validates anchors then posts a thread a reply and a resolution in place' {
+        Reset-Test
+        Add-PrTestRepositories
+        Assert-Throws { Add-AzDoPullRequestComment -Repo api -Id 123 -Message m -File /a } -Like '*-File and -Line*'
+        Assert-Throws { Add-AzDoPullRequestComment -Repo api -Id 123 -Message m -File /a -Line 0 } -Like '*-Line must be 1*'
+        Assert-Equal 0 @(Get-Requests $Server -Method POST).Count
+        Add-Route $Server -Method POST -Pattern '/r1/pullRequests/123/threads\?' -Body @{ id = 7 }
+        Add-Route $Server -Method POST -Pattern '/r1/pullRequests/123/threads/7/comments\?' -Body @{ id = 2 }
+        Add-Route $Server -Method PATCH -Pattern '/r1/pullRequests/123/threads/7\?' -Body @{ id = 7 }
+        Add-AzDoPullRequestComment -Repo api -Id 123 -Message 'Check this' -File /src/a -Line 42 | Out-Null
+        Add-AzDoPullRequestReply -Repo api -Id 123 -Thread 7 -Message Fixed | Out-Null
+        Set-AzDoPullRequestThreadStatus -Repo api -Id 123 -Thread 7 -Status wont-fix | Out-Null
+        $posts = @(Get-Requests $Server -Method POST)
+        $thread = Get-RequestJson $posts[0]
+        Assert-Equal 'Check this' $thread.comments[0].content
+        Assert-Equal '/src/a' $thread.threadContext.filePath
+        Assert-Equal 42 $thread.threadContext.rightFileStart.line
+        Assert-Equal 42 $thread.threadContext.rightFileEnd.line
+        Assert-Equal 1 (Get-RequestJson $posts[1]).parentCommentId
+        Assert-Equal 'wontFix' (Get-RequestJson (Get-Requests $Server -Method PATCH)[0]).status
+    }
+}
+
 Describe 'Pull request lifecycle' {
     It 'creates a draft with reviewers labels and work items then enables auto-complete' {
         Reset-Test
