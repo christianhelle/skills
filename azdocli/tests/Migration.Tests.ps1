@@ -19,6 +19,14 @@ function Invoke-MigrationFixture {
     Invoke-AzDoMigrateProject -SourceProfile src -TargetProfile dst -Source Old -Target New -WarningAction SilentlyContinue @Options
 }
 
+function Restore-MigrationGitEnvironment {
+    param([hashtable] $Saved)
+    foreach ($name in $Saved.Keys) {
+        if ($null -eq $Saved[$name]) { Remove-Item -LiteralPath "Env:\$name" -ErrorAction SilentlyContinue }
+        else { [Environment]::SetEnvironmentVariable($name, $Saved[$name], 'Process') }
+    }
+}
+
 function Initialize-MigrationMappedRepositoryFixture {
     $out = Initialize-MigrationFixture
     $directory = Join-Path $env:AZDO_PWSH_HOME ('git-pair-' + [guid]::NewGuid().ToString('N'))
@@ -42,7 +50,7 @@ function Initialize-MigrationMappedRepositoryFixture {
         Add-Route $Server -Pattern '^/dst/New/_apis/git/repositories\?' -Body @{ value = @(@{ id = 't-repo'; name = 'Web' }) }
         Invoke-MigrationFixture @{ Phases = 'repos'; OutputDir = $out; Yes = $true } | Out-Null
     } finally {
-        foreach ($name in $names) { [Environment]::SetEnvironmentVariable($name, $saved[$name], 'Process') }
+        Restore-MigrationGitEnvironment $saved
     }
     $out
 }
@@ -142,6 +150,26 @@ Describe 'Migration batch' {
 }
 
 Describe 'Migration repositories' {
+    It 'restores absent Git environment variables after the repository fixture' {
+        $names = @('GIT_CONFIG_GLOBAL','GIT_CONFIG_NOSYSTEM','GIT_ALLOW_PROTOCOL','GIT_CONFIG_COUNT')
+        $saved = @{}
+        foreach ($name in $names) {
+            $saved[$name] = [Environment]::GetEnvironmentVariable($name, 'Process')
+            Remove-Item -LiteralPath "Env:\$name" -ErrorAction SilentlyContinue
+        }
+        try {
+            Initialize-MigrationMappedRepositoryFixture | Out-Null
+            foreach ($name in $names) {
+                Assert-True (-not (Test-Path -LiteralPath "Env:\$name")) "$name should remain absent"
+            }
+        } finally {
+            foreach ($name in $names) {
+                if ($null -eq $saved[$name]) { Remove-Item -LiteralPath "Env:\$name" -ErrorAction SilentlyContinue }
+                else { Set-Item -LiteralPath "Env:\$name" -Value $saved[$name] }
+            }
+        }
+    }
+
     It 'copies every Git ref to an empty target using only isolated local repositories' {
         $out = Initialize-MigrationFixture
         $source = Join-Path $env:AZDO_PWSH_HOME 'source-repo'
@@ -187,7 +215,7 @@ Describe 'Migration repositories' {
             $state = ConvertFrom-Json ([IO.File]::ReadAllText($result.StatePath))
             Assert-Equal 't-repo' $state.id_maps.repos.'s-repo'
         } finally {
-            foreach ($name in $names) { [Environment]::SetEnvironmentVariable($name, $saved[$name], 'Process') }
+            Restore-MigrationGitEnvironment $saved
         }
     }
 }
@@ -233,7 +261,7 @@ Describe 'Migration project wiki' {
             Assert-Equal 'target-wiki' $state.id_maps.wikis.'source-wiki'
             Assert-Equal 0 @(Get-Requests $Server -Method POST -Pattern '/wikis\?').Count
         } finally {
-            foreach ($name in $names) { [Environment]::SetEnvironmentVariable($name, $saved[$name], 'Process') }
+            Restore-MigrationGitEnvironment $saved
         }
     }
 
@@ -278,7 +306,7 @@ Describe 'Migration project wiki' {
             Assert-Equal 'target-wiki' $state.id_maps.wikis.'source-wiki'
             Assert-True (@($state.phases | Where-Object name -eq wikis)[0].error -like '*not empty*')
         } finally {
-            foreach ($name in $names) { [Environment]::SetEnvironmentVariable($name, $saved[$name], 'Process') }
+            Restore-MigrationGitEnvironment $saved
         }
     }
 }
