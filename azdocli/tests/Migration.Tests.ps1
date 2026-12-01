@@ -47,6 +47,78 @@ function Initialize-MigrationMappedRepositoryFixture {
     $out
 }
 
+Describe 'Migration batch' {
+    It 'applies manifest overrides and isolates project reports without target writes in dry-run' {
+        $out = Initialize-MigrationFixture
+        Add-Route $Server -Pattern '^/src/_apis/projects\?' -Body @{ value = @(
+            @{ id = 'sp1'; name = 'Old' }, @{ id = 'sp2'; name = 'Tools' }
+        ) }
+        Add-Route $Server -Pattern '^/dst/_apis/projects\?' -Body @{ value = @(
+            @{ id = 'tp1'; name = 'New' }, @{ id = 'tp2'; name = 'ToolsNew' }
+        ) }
+        Add-Route $Server -Pattern '^/src/Tools/_apis/wit/classificationnodes/areas\?' -Body @{ name = 'Tools' }
+        Add-Route $Server -Pattern '^/dst/ToolsNew/_apis/wit/classificationnodes/areas\?' -Body @{ name = 'ToolsNew' }
+        $manifest = @{
+            source_profile = 'src'; target_profile = 'dst'; output_dir = $out
+            default_options = @{ phases = @('process'); concurrency = 4 }
+            projects = @(
+                @{ source = 'Old'; target = 'New' },
+                @{ source = 'Tools'; target = 'ToolsNew'; options = @{ phases = @('areas'); concurrency = 1 } }
+            )
+        }
+        $file = Join-Path $env:AZDO_PWSH_HOME 'manifest.json'
+        [IO.File]::WriteAllText($file, (ConvertTo-Json -InputObject $manifest -Depth 10))
+        $results = @(Invoke-AzDoMigrateBatch -Config $file -DryRun -WarningAction SilentlyContinue)
+        Assert-Equal 2 $results.Count
+        $old = ConvertFrom-Json ([IO.File]::ReadAllText((Join-Path $out 'Old\report.json')))
+        $tools = ConvertFrom-Json ([IO.File]::ReadAllText((Join-Path $out 'Tools\report.json')))
+        Assert-Equal 'done' @($old.phases | Where-Object name -eq process)[0].status
+        Assert-Equal 'skipped' @($old.phases | Where-Object name -eq areas)[0].status
+        Assert-Equal 'done' @($tools.phases | Where-Object name -eq areas)[0].status
+        Assert-Equal 'skipped' @($tools.phases | Where-Object name -eq process)[0].status
+        Assert-Equal 0 @(Get-Requests $Server | Where-Object Method -in @('POST','PATCH','PUT','DELETE')).Count
+    }
+
+    It 'reports project failures while continuing unless fail-fast is requested' {
+        $out = Initialize-MigrationFixture
+        Add-Route $Server -Pattern '^/src/_apis/projects\?' -Body @{ value = @(
+            @{ id = 'sp1'; name = 'Old' }, @{ id = 'sp2'; name = 'Tools' }
+        ) }
+        Add-Route $Server -Pattern '^/dst/_apis/projects\?' -Body @{ value = @(@{ id = 'tp2'; name = 'ToolsNew' }) }
+        $manifest = @{
+            source_profile = 'src'; target_profile = 'dst'; output_dir = $out
+            default_options = @{ phases = @('process') }
+            projects = @(@{ source = 'Old'; target = 'Missing' }, @{ source = 'Tools'; target = 'ToolsNew' })
+        }
+        $file = Join-Path $env:AZDO_PWSH_HOME 'batch-failures.json'
+        [IO.File]::WriteAllText($file, (ConvertTo-Json -InputObject $manifest -Depth 10))
+        Assert-Throws { Invoke-AzDoMigrateBatch -Config $file -DryRun -WarningAction SilentlyContinue } -Like '*1 project failure*Old*Missing*'
+        Assert-True (Test-Path -LiteralPath (Join-Path $out 'Tools\report.json'))
+        $fastOut = "$out-fast"
+        $manifest.output_dir = $fastOut
+        [IO.File]::WriteAllText($file, (ConvertTo-Json -InputObject $manifest -Depth 10))
+        Assert-Throws { Invoke-AzDoMigrateBatch -Config $file -DryRun -FailFast -WarningAction SilentlyContinue } -Like '*Missing*'
+        Assert-True (-not (Test-Path -LiteralPath (Join-Path $fastOut 'Tools\report.json')))
+    }
+
+    It 'rejects unsafe manifest options and colliding output folders before requests' {
+        $out = Initialize-MigrationFixture
+        $file = Join-Path $env:AZDO_PWSH_HOME 'invalid-batch.json'
+        $manifest = @{
+            source_profile = 'src'; target_profile = 'dst'; output_dir = $out
+            default_options = @{ create_target = 'false'; phases = @('process') }
+            projects = @(@{ source = 'Old'; target = 'New' })
+        }
+        [IO.File]::WriteAllText($file, (ConvertTo-Json -InputObject $manifest -Depth 10))
+        Assert-Throws { Invoke-AzDoMigrateBatch -Config $file -Yes } -Like '*create_target*boolean*'
+        $manifest.default_options.create_target = $false
+        $manifest.projects = @(@{ source = 'Old Name'; target = 'One' }, @{ source = 'Old_Name'; target = 'Two' })
+        [IO.File]::WriteAllText($file, (ConvertTo-Json -InputObject $manifest -Depth 10))
+        Assert-Throws { Invoke-AzDoMigrateBatch -Config $file -Yes } -Like '*duplicate output folder*'
+        Assert-Equal 0 $Server.State.Requests.Count
+    }
+}
+
 Describe 'Migration repositories' {
     It 'copies every Git ref to an empty target using only isolated local repositories' {
         $out = Initialize-MigrationFixture

@@ -373,3 +373,86 @@ function Invoke-AzDoMigrateProject {
         }
     } finally { $lock.Dispose() }
 }
+
+function Invoke-AzDoMigrateBatch {
+    <# .SYNOPSIS
+    Equivalent of: azdocli migrate batch
+    .DESCRIPTION
+    Runs a JSON manifest with separate, identity-bound state for each project.
+    #>
+    [CmdletBinding()]
+    param([Parameter(Mandatory)] [string] $Config, [switch] $DryRun, [switch] $FailFast, [switch] $Resume, [switch] $Yes)
+    $ErrorActionPreference = 'Stop'
+    $path = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Config)
+    if (-not (Test-Path -LiteralPath $path -PathType Leaf)) { throw "Migration manifest '$Config' does not exist" }
+    try { $manifest = ConvertTo-AzDoHashtable (ConvertFrom-Json ([IO.File]::ReadAllText($path))) }
+    catch { throw "Migration manifest '$Config' is not valid JSON: $($_.Exception.Message)" }
+    if ($manifest -isnot [System.Collections.IDictionary]) { throw 'Migration manifest must be an object' }
+    foreach ($key in @('source_profile','target_profile')) {
+        if ($manifest[$key] -isnot [string] -or [string]::IsNullOrWhiteSpace($manifest[$key])) { throw "Migration manifest requires '$key'" }
+    }
+    if ($manifest.projects -isnot [array] -or -not $manifest.projects.Count) { throw 'Migration manifest must contain a nonempty projects array' }
+    $defaults = $manifest.default_options
+    if ($null -eq $defaults) { $defaults = @{} }
+    if ($defaults -isnot [System.Collections.IDictionary]) { throw 'Manifest default_options must be an object' }
+    $output = $manifest.output_dir
+    if ($null -ne $output -and ($output -isnot [string] -or [string]::IsNullOrWhiteSpace($output))) { throw 'Manifest output_dir must be a nonempty path' }
+    if ($Resume -and -not $output) { throw '-Resume requires output_dir in the migration manifest' }
+    if (-not $output) { $output = 'azdocli-migration-batch-' + [datetime]::Now.ToString('yyyyMMdd-HHmmss') + '-' + [guid]::NewGuid().ToString('N').Substring(0,8) }
+    $plans = New-Object 'Collections.Generic.List[object]'
+    $sources = @{}; $targets = @{}
+    foreach ($entry in $manifest.projects) {
+        if ($entry -isnot [System.Collections.IDictionary] -or $entry.source -isnot [string] -or [string]::IsNullOrWhiteSpace($entry.source)) {
+            throw 'Each migration project requires a source name'
+        }
+        $target = $entry.target
+        if ($null -eq $target) { $target = $entry.source }
+        if ($target -isnot [string] -or [string]::IsNullOrWhiteSpace($target)) { throw "Project '$($entry.source)' has an invalid target name" }
+        $safe = ConvertTo-MigrationSafeNameInternal $entry.source
+        if ($sources.ContainsKey($safe) -or $targets.ContainsKey($target)) { throw "Project '$($entry.source)' has a duplicate output folder or target" }
+        $sources[$safe] = $true; $targets[$target] = $true
+        $options = $entry.options
+        if ($null -eq $options) { $options = @{} }
+        if ($options -isnot [System.Collections.IDictionary]) { throw "Options for '$($entry.source)' must be an object" }
+        foreach ($candidate in @($defaults, $options)) {
+            foreach ($key in @('create_target','fail_fast')) {
+                if ($null -ne $candidate[$key] -and $candidate[$key] -isnot [bool]) { throw "Manifest option '$key' must be a boolean" }
+            }
+        }
+        $merged = @{ create_target = [bool]$defaults.create_target -or [bool]$options.create_target }
+        foreach ($key in @('concurrency','fail_fast','phases','skip_phases')) {
+            $value = $options[$key]
+            if ($null -eq $value) { $value = $defaults[$key] }
+            $merged[$key] = $value
+        }
+        if ($null -eq $merged.concurrency) { $merged.concurrency = 4 }
+        [int]$concurrency = 0
+        if (-not [int]::TryParse([string]$merged.concurrency, [ref]$concurrency) -or $concurrency -lt 0) { throw "Invalid concurrency for '$($entry.source)'" }
+        $merged.concurrency = $concurrency
+        foreach ($key in @('phases','skip_phases')) {
+            if ($null -eq $merged[$key]) { $merged[$key] = @() }
+            if ($merged[$key] -isnot [array]) { throw "Manifest option '$key' must be an array" }
+            foreach ($phase in $merged[$key]) { if ($phase -isnot [string]) { throw "Manifest option '$key' must contain phase names" } }
+            [void](Get-MigrationPhaseListInternal $merged[$key])
+        }
+        $plans.Add(@{ Source = $entry.source; Target = $target; Options = $merged })
+    }
+    if (-not $DryRun) { Assert-AzDoConfirmed -Yes:$Yes -Action "migrate $($plans.Count) projects from profile '$($manifest.source_profile)' to '$($manifest.target_profile)'" }
+    $failures = New-Object 'Collections.Generic.List[string]'
+    foreach ($plan in $plans) {
+        $options = $plan.Options
+        try {
+            Invoke-AzDoMigrateProject -SourceProfile $manifest.source_profile -TargetProfile $manifest.target_profile `
+                -Source $plan.Source -Target $plan.Target -CreateTarget:([bool]$options.create_target) `
+                -Phases $options.phases -SkipPhases $options.skip_phases -DryRun:$DryRun `
+                -FailFast:([bool]$FailFast -or [bool]$options.fail_fast) -Resume:$Resume -OutputDir $output `
+                -Concurrency $options.concurrency -Yes
+        } catch {
+            $detail = "Project '$($plan.Source)': $($_.Exception.Message)"
+            $failures.Add($detail)
+            Write-Warning $detail
+            if ($FailFast) { throw }
+        }
+    }
+    if ($failures.Count) { throw "Batch migration finished with $($failures.Count) project failure(s): $($failures -join '; ')" }
+}
