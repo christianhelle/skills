@@ -345,8 +345,8 @@ function Get-BoardsFieldOpsInternal {
 function Edit-BoardsTagsInternal {
     param([string] $Existing, [string[]] $Added, [string[]] $Removed)
     $tags = New-Object Collections.Generic.List[string]
-    $remove = @($Removed | ForEach-Object { $_.Split(',') } | ForEach-Object { $_.Trim() } | Where-Object { $_ })
-    foreach ($tag in @($Existing.Split(';')) + @($Added | ForEach-Object { $_.Split(',') })) {
+    $remove = @($Removed | Where-Object { $null -ne $_ } | ForEach-Object { $_.Split(',') } | ForEach-Object { $_.Trim() } | Where-Object { $_ })
+    foreach ($tag in @($Existing.Split(';')) + @($Added | Where-Object { $null -ne $_ } | ForEach-Object { $_.Split(',') })) {
         $tag = $tag.Trim()
         if ($tag -and $remove -notcontains $tag -and @($tags.ToArray()) -notcontains $tag) { $tags.Add($tag) }
     }
@@ -390,4 +390,93 @@ function New-AzDoWorkItem {
         catch { throw "Created #$($created.id) and its tasks but could not read them back: $($_.Exception.Message)" }
     }
     ConvertTo-BoardsWorkItemInternal $created
+}
+
+function Update-BoardsWorkItemInternal {
+    param([string] $Project, [int] $Id, [object[]] $Patch)
+    Invoke-AzDoRequest -Method PATCH -Path (Get-BoardsProjectPathInternal $Project "/_apis/wit/workitems/$Id") -Body $Patch -JsonPatch
+}
+
+function Get-BoardsSetParentOpsInternal {
+    param($Item, [int] $ParentId)
+    if ($Item.id -eq $ParentId) { throw "Work item $ParentId cannot be its own parent" }
+    $relations = @($Item.relations)
+    $indices = @(
+        for ($i = 0; $i -lt $relations.Count; $i++) {
+            if ($relations[$i].rel -eq 'System.LinkTypes.Hierarchy-Reverse') { $i }
+        }
+    )
+    if ($indices.Count -eq 1 -and $relations[$indices[0]].url.TrimEnd('/') -match "/workitems/$ParentId$") { return }
+    foreach ($index in @($indices | Sort-Object -Descending)) { @{ op = 'remove'; path = "/relations/$index" } }
+    New-BoardsRelationOpInternal System.LinkTypes.Hierarchy-Reverse (Get-BoardsWorkItemApiUrlInternal $ParentId) $null
+}
+
+function Update-AzDoWorkItem {
+    <# .SYNOPSIS
+    Equivalent of: azdocli boards work-item update
+    #>
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)] [string[]] $Id, [string] $Project, [string] $Title, [string] $State,
+        [string] $Iteration, [string] $Area, [string] $Team, [AllowEmptyString()] [string] $AssignedTo,
+        $Effort, $OriginalEstimate, $RemainingWork, $CompletedWork, [ValidateRange(1, 4)] [int] $Priority,
+        [AllowEmptyString()] [string] $Description, [string] $DescriptionFile,
+        [AllowEmptyString()] [string] $AcceptanceCriteria, [string] $AcceptanceCriteriaFile,
+        [string[]] $Tag, [string[]] $RemoveTag, [ValidateRange(1, 2147483647)] [int] $Parent, [string[]] $Field, [string[]] $Attachment
+    )
+    $ids = @($Id | ForEach-Object { $_.Split(',') } | ForEach-Object { ConvertTo-BoardsIdInternal $_ })
+    $bound = @{} + $PSBoundParameters
+    $content = Get-BoardsContentInternal $bound
+    $proj = Resolve-AzDoProject $Project
+    Resolve-BoardsContentInternal $bound $content $proj
+    $updateOne = {
+        param([int] $ItemId)
+        $current = $null
+        if ($Parent -or $Tag -or $RemoveTag -or $bound.ContainsKey('Effort')) {
+            $current = Get-BoardsWorkItemRawInternal $proj $ItemId -Relations:([bool]$Parent)
+        }
+        $ops = @()
+        if ($null -ne $current.rev) { $ops += @{ op = 'test'; path = '/rev'; value = $current.rev } }
+        $ops += @(Get-BoardsFieldOpsInternal $content $bound $proj $current.fields.'System.WorkItemType')
+        if ($Tag -or $RemoveTag) {
+            $tags = Edit-BoardsTagsInternal $current.fields.'System.Tags' $Tag $RemoveTag
+            $tagOp = New-BoardsFieldOpInternal System.Tags $tags
+            if ($RemoveTag -and $current.fields.'System.Tags') {
+                if ($tags) { $tagOp.op = 'replace' } else { $tagOp = @{ op = 'remove'; path = '/fields/System.Tags' } }
+            }
+            $ops += $tagOp
+        }
+        if ($Parent) { $ops += @(Get-BoardsSetParentOpsInternal $current $Parent) }
+        $ops += $content.AttachmentOps
+        ConvertTo-BoardsWorkItemInternal (Update-BoardsWorkItemInternal $proj $ItemId $ops)
+    }
+    if ($ids.Count -eq 1) { return & $updateOne $ids[0] }
+    $failed = New-Object Collections.Generic.List[string]
+    foreach ($itemId in $ids) {
+        try { & $updateOne $itemId }
+        catch {
+            Write-Warning "Failed to update work item ${itemId}: $($_.Exception.Message)"
+            $failed.Add("#$itemId")
+        }
+    }
+    if ($failed.Count) { throw "$($failed.Count) of $($ids.Count) work items failed to update: $($failed -join ', ')" }
+}
+
+function Remove-AzDoWorkItem {
+    <# .SYNOPSIS
+    Equivalent of: azdocli boards work-item delete
+    #>
+    [CmdletBinding()]
+    param([Parameter(Mandatory)] [string] $Id, [string] $Project, [switch] $SoftDelete)
+    $number = ConvertTo-BoardsIdInternal $Id
+    $proj = Resolve-AzDoProject $Project
+    if ($SoftDelete) {
+        $type = (Get-BoardsWorkItemRawInternal $proj $number).fields.'System.WorkItemType'
+        $state = 'Closed'
+        if (@('Task', 'User Story', 'Product Backlog Item', 'Feature', 'Epic') -ccontains $type) { $state = 'Removed' }
+        Update-BoardsWorkItemInternal $proj $number @(New-BoardsFieldOpInternal System.State $state) | Out-Null
+        return [pscustomobject]@{ Id = $number; Deleted = 'Soft'; State = $state }
+    }
+    Invoke-AzDoRequest -Method DELETE -Path (Get-BoardsProjectPathInternal $proj "/_apis/wit/workitems/$number") | Out-Null
+    [pscustomobject]@{ Id = $number; Deleted = 'RecycleBin'; State = $null }
 }

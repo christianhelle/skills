@@ -63,6 +63,60 @@ Describe 'Work item creation' {
     }
 }
 
+Describe 'Work item updates and deletion' {
+    It 'merges tags with revision checks and attempts every ID before reporting partial failure' {
+        Reset-Test
+        Add-BoardsTestItem -Id 1 -Rev 4 -Fields @{ 'System.Tags' = 'old; Keep' }
+        Add-BoardsTestItem -Id 2 -Rev 9 -Fields @{ 'System.Tags' = 'old' }
+        Add-Route $Server -Method PATCH -Pattern '/workitems/1\?' -Body @{ id = 1 }
+        Add-Route $Server -Method PATCH -Pattern '/workitems/2\?' -Body @{ id = 2 }
+        Assert-Equal 2 @(Update-AzDoWorkItem -Id '1,2' -State Active -Tag new -RemoveTag OLD).Count
+        $ops = Get-RequestJson (Get-Requests $Server -Method PATCH -Pattern 'workitems/1')[0]
+        Assert-Equal 4 $ops[0].value
+        Assert-Equal '/rev' $ops[0].path
+        Assert-Equal 'Keep; new' ($ops | Where-Object path -eq '/fields/System.Tags').value
+        Update-AzDoWorkItem -Id 2 -RemoveTag old | Out-Null
+        $ops = Get-RequestJson (Get-Requests $Server -Method PATCH -Pattern 'workitems/2')[-1]
+        Assert-Equal 'remove' $ops[1].op
+        Assert-True ($null -eq $ops[1].PSObject.Properties['value'])
+        Add-Route $Server -Method PATCH -Pattern '/workitems/2\?' -Status 412 -Body @{ message = 'stale' }
+        Assert-Throws { Update-AzDoWorkItem -Id 2,1 -State Active -WarningAction SilentlyContinue } -Like '*1 of 2 work items failed to update: #2*'
+        Assert-Equal 2 @(Get-Requests $Server -Method PATCH -Pattern 'workitems/1').Count
+        Assert-Throws { Update-AzDoWorkItem -Id 2 -State Active } -Like '*412*'
+        Assert-Throws { Update-AzDoWorkItem -Id x -State Active } -Like '*Invalid work item ID*'
+    }
+
+    It 'replaces only parent relations and rejects self-parenting' {
+        Reset-Test
+        $org = (Get-AzDoContext).Organization
+        Add-BoardsTestItem -Id 5 -Fields @{} -Relations @(
+            @{ rel = 'System.LinkTypes.Related'; url = "$org/_apis/wit/workItems/8" },
+            @{ rel = 'System.LinkTypes.Hierarchy-Reverse'; url = "$org/_apis/wit/workItems/6" }
+        )
+        Add-Route $Server -Method PATCH -Pattern '/workitems/5\?' -Body @{ id = 5 }
+        Update-AzDoWorkItem -Id 5 -Parent 7 | Out-Null
+        $ops = Get-RequestJson (Get-Requests $Server -Method PATCH)[0]
+        Assert-Equal '/relations/1' $ops[1].path
+        Assert-Equal "$org/_apis/wit/workItems/7" $ops[2].value.url
+        Update-AzDoWorkItem -Id 5 -Parent 6 | Out-Null
+        $ops = Get-RequestJson (Get-Requests $Server -Method PATCH)[1]
+        Assert-Equal 1 @($ops).Count
+        Assert-Throws { Update-AzDoWorkItem -Id 5 -Parent 5 } -Like '*cannot be its own parent*'
+    }
+
+    It 'uses the delete endpoint by default and changes state only for soft deletion' {
+        Reset-Test
+        Add-Route $Server -Method DELETE -Pattern '/workitems/3\?' -Body @{ id = 3 }
+        Assert-Equal 'RecycleBin' (Remove-AzDoWorkItem -Id 3).Deleted
+        Add-BoardsTestItem -Id 4 -Fields @{ 'System.WorkItemType' = 'Bug' }
+        Add-Route $Server -Method PATCH -Pattern '/workitems/4\?' -Body @{ id = 4 }
+        Assert-Equal 'Closed' (Remove-AzDoWorkItem -Id 4 -SoftDelete).State
+        Add-BoardsTestItem -Id 4 -Fields @{ 'System.WorkItemType' = 'User Story' }
+        Assert-Equal 'Removed' (Remove-AzDoWorkItem -Id 4 -SoftDelete).State
+        Assert-Equal 1 @(Get-Requests $Server -Method DELETE).Count
+    }
+}
+
 Describe 'Work item list and show' {
     It 'lists my items with escaped WIQL filters and reports unavailable details' {
         Reset-Test
