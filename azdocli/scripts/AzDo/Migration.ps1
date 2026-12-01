@@ -3,8 +3,8 @@ $script:MigrationPhaseOrder = @(
     'work_items', 'wi_links', 'wi_attachments', 'wi_comments', 'prs', 'variable_groups',
     'service_connections', 'pipelines_yaml', 'pipelines_classic', 'test_plans', 'dashboards'
 )
-$script:MigrationPhaseHandlers = @{ process = 'Invoke-MigrationProcessPhaseInternal' }
-$script:MigrationFidelity = @{ process = 'upstream export placeholder; process customizations are not imported' }
+$script:MigrationPhaseHandlers = @{ process = 'Invoke-MigrationProcessPhaseInternal'; project = 'Invoke-MigrationProjectPhaseInternal' }
+$script:MigrationFidelity = @{ process = 'upstream export placeholder; process customizations are not imported'; project = 'recreated; compatible target process required' }
 
 function Get-MigrationNowInternal {
     [datetime]::UtcNow.ToString('yyyy-MM-ddTHH:mm:ssZ', [Globalization.CultureInfo]::InvariantCulture)
@@ -64,12 +64,122 @@ function Write-MigrationReportsInternal {
     foreach ($phase in $Context.State.phases) {
         foreach ($warning in $phase.warnings) { $lines += "- [$($phase.name)] $warning" }
     }
+    $lines += @('', '## Errors', '')
+    foreach ($phase in $Context.State.phases) {
+        foreach ($message in $phase.errors) { $lines += "- [$($phase.name)] $message" }
+    }
     [IO.File]::WriteAllText((Join-Path $Context.ProjectDir 'report.md'), ($lines -join "`n"), (New-Object Text.UTF8Encoding($false)))
 }
 
 function Get-MigrationProjectsInternal {
     param($Session)
     Invoke-AzDoSkipPagedRequest -Path '_apis/projects' -Session $Session
+}
+
+function Add-MigrationErrorInternal {
+    param($Summary, [string] $Message)
+    $Summary.items_failed++
+    if (-not $Summary.error) { $Summary.error = $Message }
+    $Summary.errors += $Message
+    Write-Warning "[$($Summary.name)] $Message"
+}
+
+function Invoke-MigrationWriteInternal {
+    param($Context, $Tracker, [hashtable] $Request)
+    if ($Context.DryRun) { throw 'A migration dry-run attempted a target mutation' }
+    $Tracker.Attempted = $true
+    Invoke-AzDoRequest @Request -Session $Context.Target.Session
+}
+
+function Add-MigrationMapInternal {
+    param($Tracker, [string] $Kind, [string] $Key, [string] $Value)
+    if (-not $Key -or -not $Value) { throw "Migration returned an empty '$Kind' mapping" }
+    $Tracker.Maps.Add(@{ Kind = $Kind; Key = $Key; Value = $Value })
+}
+
+function Invoke-MigrationItemsInternal {
+    param($Context, $Summary, [object[]] $Items, [string] $Worker)
+    $phase = $Summary.name
+    if (-not $Context.State.phase_items.ContainsKey($phase)) { $Context.State.phase_items[$phase] = @{} }
+    $done = $Context.State.phase_items[$phase]
+    foreach ($item in $Items) {
+        $Summary.items_total++
+        $key = [string]$item.Key
+        $pending = $phase + ':' + $key
+        if ($done.ContainsKey($key)) { $Summary.items_done++; continue }
+        if ($Context.State.pending_creations.ContainsKey($pending)) {
+            Add-MigrationErrorInternal $Summary "$key`: the outcome of an earlier write is unknown; inspect the target and reconcile pending_creations '$pending' before resuming"
+            if ($Context.FailFast) { break }
+            continue
+        }
+        $tracker = @{ Attempted = $false; Maps = (New-Object 'Collections.Generic.List[object]'); Warnings = @() }
+        if (-not $Context.DryRun) {
+            $Context.State.pending_creations[$pending] = @{ phase = $phase; key = $key; started = Get-MigrationNowInternal }
+            Save-MigrationStateInternal $Context
+        }
+        $failed = $false
+        try {
+            & $Worker $Context $item.Data $tracker | Out-Null
+            $done[$key] = $true
+            $Summary.items_done++
+            $Context.State.pending_creations.Remove($pending)
+        } catch {
+            $failed = $true
+            if (-not $tracker.Attempted) { $Context.State.pending_creations.Remove($pending) }
+            Add-MigrationErrorInternal $Summary "$key`: $($_.Exception.Message)"
+        }
+        foreach ($map in $tracker.Maps) {
+            if (-not $Context.State.id_maps.ContainsKey($map.Kind)) { $Context.State.id_maps[$map.Kind] = @{} }
+            $Context.State.id_maps[$map.Kind][$map.Key] = $map.Value
+        }
+        foreach ($warning in $tracker.Warnings) { $Summary.warnings += $warning; Write-Warning "[$phase] $warning" }
+        Save-MigrationStateInternal $Context
+        if ($failed -and $Context.FailFast) { break }
+    }
+}
+
+function Invoke-MigrationProjectPhaseInternal {
+    param($Context, $Summary)
+    Invoke-MigrationItemsInternal $Context $Summary @(@{ Key = $Context.SourceProject.id; Data = $null }) 'Invoke-MigrationProjectItemInternal'
+}
+
+function Invoke-MigrationProjectItemInternal {
+    param($Context, $Data, $Tracker)
+    if ($Context.TargetProject) {
+        Add-MigrationMapInternal $Tracker projects $Context.SourceProject.id $Context.TargetProject.id
+        return
+    }
+    $source = Invoke-AzDoRequest -Path ('_apis/projects/' + (ConvertTo-AzDoSegment $Context.Source.Project)) -Query @{ includeCapabilities = $true } -Session $Context.Source.Session
+    $template = $source.capabilities.processTemplate
+    $name = $template.templateName
+    if (-not $name) {
+        $processes = @(Invoke-AzDoPagedRequest -Path '_apis/process/processes' -Session $Context.Source.Session)
+        $name = ($processes | Where-Object { $_.id -eq $template.templateTypeId } | Select-Object -First 1).name
+    }
+    if (-not $name) { throw 'Could not resolve the source process name; refusing to guess target capabilities' }
+    $compatible = @(Invoke-AzDoPagedRequest -Path '_apis/process/processes' -Session $Context.Target.Session | Where-Object { $_.name -eq $name })
+    if ($compatible.Count -ne 1) { throw "Target needs exactly one compatible process named '$name'; process customizations are not imported" }
+    $versionControl = $source.capabilities.versioncontrol.sourceControlType
+    if (-not $versionControl) { throw 'The source project has no version-control capability' }
+    $visibility = $Context.SourceProject.visibility
+    if (-not $visibility -or $visibility -eq 'unchanged') { $visibility = 'private' }
+    $body = @{
+        name = $Context.Target.Project; description = $Context.SourceProject.description; visibility = $visibility
+        capabilities = @{ processTemplate = @{ templateTypeId = $compatible[0].id }; versioncontrol = @{ sourceControlType = $versionControl } }
+    }
+    if ($Context.DryRun) { $Tracker.Warnings += "Would create project '$($Context.Target.Project)' using existing target process '$name'"; return }
+    $operation = Invoke-MigrationWriteInternal $Context $Tracker @{ Method = 'POST'; Path = '_apis/projects'; Body = $body }
+    if (-not $operation.id) { throw 'Project creation returned no operation ID; inspect the target before resuming' }
+    for ($attempt = 0; $attempt -lt 150; $attempt++) {
+        $status = Invoke-AzDoRequest -Path ('_apis/operations/' + (ConvertTo-AzDoSegment $operation.id)) -Session $Context.Target.Session
+        if ($status.status -eq 'succeeded') { break }
+        if ($status.status -in @('failed','cancelled')) { throw "Project creation $($status.status): $($status.resultMessage)" }
+        Start-Sleep -Seconds 2
+    }
+    if ($status.status -ne 'succeeded') { throw 'Project creation has not completed; inspect its operation before resuming' }
+    $Context.TargetProject = Get-MigrationProjectsInternal $Context.Target.Session | Where-Object { $_.name -eq $Context.Target.Project } | Select-Object -First 1
+    if (-not $Context.TargetProject) { throw 'The created project is not visible yet; inspect it before resuming' }
+    Add-MigrationMapInternal $Tracker projects $Context.SourceProject.id $Context.TargetProject.id
 }
 
 function Invoke-MigrationProcessPhaseInternal {
@@ -141,7 +251,7 @@ function Invoke-AzDoMigrateProject {
                 id_maps = @{}; phase_items = @{}; pending_creations = @{}
                 phases = @($script:MigrationPhaseOrder | ForEach-Object {
                     @{ name = $_; status = 'pending'; fidelity = $script:MigrationFidelity[$_]
-                        items_total = 0; items_done = 0; items_failed = 0; error = $null; warnings = @() }
+                        items_total = 0; items_done = 0; items_failed = 0; error = $null; errors = @(); warnings = @() }
                 })
             }
         }
@@ -162,7 +272,8 @@ function Invoke-AzDoMigrateProject {
         foreach ($phase in $state.phases) {
             if ($phase.status -eq 'done') { continue }
             if ($selected -notcontains $phase.name) { $phase.status = 'skipped'; continue }
-            $phase.status = 'in_progress'; $phase.error = $null; $phase.warnings = @()
+            $phase.status = 'in_progress'; $phase.fidelity = $script:MigrationFidelity[$phase.name]
+            $phase.error = $null; $phase.errors = @(); $phase.warnings = @()
             $phase.items_total = 0; $phase.items_done = 0; $phase.items_failed = 0
             Save-MigrationStateInternal $context
             try {

@@ -19,6 +19,43 @@ function Invoke-MigrationFixture {
     Invoke-AzDoMigrateProject -SourceProfile src -TargetProfile dst -Source Old -Target New -WarningAction SilentlyContinue @Options
 }
 
+Describe 'Migration project creation' {
+    It 'maps the compatible target process and waits for project creation before reporting success' {
+        $out = Initialize-MigrationFixture -TargetMissing
+        Add-Route $Server -Pattern '^/dst/_apis/projects\?' -Body @{ value = @(@{ id = 'tp1'; name = 'New' }) }
+        Add-Route $Server -Pattern '^/dst/_apis/projects\?' -Body @{ value = @() } -Times 1
+        Add-Route $Server -Pattern '^/src/_apis/projects/Old\?' -Body @{ capabilities = @{
+            versioncontrol = @{ sourceControlType = 'Git' }; processTemplate = @{ templateName = 'Custom Agile'; templateTypeId = 'source-process' }
+        } }
+        Add-Route $Server -Pattern '^/dst/_apis/process/processes\?' -Body @{ value = @(@{ name = 'Custom Agile'; id = 'target-process' }) }
+        Add-Route $Server -Method POST -Pattern '^/dst/_apis/projects\?' -Body @{ id = 'op1'; status = 'queued' }
+        Add-Route $Server -Pattern '^/dst/_apis/operations/op1\?' -Body @{ status = 'succeeded' }
+        $result = Invoke-MigrationFixture @{ Phases = 'project'; CreateTarget = $true; OutputDir = $out; Yes = $true }
+        $body = Get-RequestJson (Get-Requests $Server -Method POST)[0]
+        Assert-Equal 'target-process' $body.capabilities.processTemplate.templateTypeId
+        Assert-Equal 'Git' $body.capabilities.versioncontrol.sourceControlType
+        Assert-Equal 'Source' $body.description
+        Assert-Equal 1 @(Get-Requests $Server -Pattern '/operations/op1').Count
+        $state = ConvertFrom-Json ([IO.File]::ReadAllText($result.StatePath))
+        Assert-Equal 'tp1' $state.id_maps.projects.sp1
+    }
+
+    It 'journals an uncertain project create so resume cannot post a duplicate' {
+        $out = Initialize-MigrationFixture -TargetMissing
+        Add-Route $Server -Pattern '^/src/_apis/projects/Old\?' -Body @{ capabilities = @{
+            versioncontrol = @{ sourceControlType = 'Git' }; processTemplate = @{ templateName = 'Agile'; templateTypeId = 'agile' }
+        } }
+        Add-Route $Server -Pattern '^/dst/_apis/process/processes\?' -Body @{ value = @(@{ name = 'Agile'; id = 'agile' }) }
+        Add-Route $Server -Method POST -Pattern '^/dst/_apis/projects\?' -Status 500 -Body @{ message = 'outcome unknown' }
+        Assert-Throws { Invoke-MigrationFixture @{ Phases = 'project'; CreateTarget = $true; OutputDir = $out; Yes = $true } } -Like '*Migration finished with errors*'
+        Assert-Throws { Invoke-MigrationFixture @{ Phases = 'project'; CreateTarget = $true; OutputDir = $out; Resume = $true; Yes = $true } } -Like '*Migration finished with errors*'
+        Assert-Equal 1 @(Get-Requests $Server -Method POST).Count
+        $state = ConvertFrom-Json ([IO.File]::ReadAllText((Join-Path (Join-Path $out 'Old') 'report.json')))
+        Assert-True ($null -ne $state.pending_creations.PSObject.Properties['project:sp1'])
+        Assert-True (@($state.phases | Where-Object name -eq project)[0].error -like '*earlier write is unknown*')
+    }
+}
+
 Describe 'Migration preflight and state' {
     It 'rejects unknown phases missing resume state and source-target identity collisions without requests' {
         $out = Initialize-MigrationFixture
