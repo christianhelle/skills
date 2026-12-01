@@ -156,3 +156,199 @@ function Remove-AzDoIteration {
     param([Parameter(Mandatory)] [string] $Path, [ValidateRange(1, 2147483647)] [int] $ReclassifyId, [string] $Project)
     Invoke-PlanningNodeInternal -Kind iteration -Action delete @PSBoundParameters
 }
+
+function ConvertTo-PlanningTeamAreasInternal {
+    param([string] $Team, $Settings)
+    [pscustomobject]@{
+        team = $Team; defaultArea = $Settings.defaultValue
+        areas = @($Settings.values | Where-Object { $_ } | ForEach-Object {
+            [pscustomobject]@{ path = $_.value; includeSubAreas = [bool]$_.includeChildren; isDefault = ($_.value -eq $Settings.defaultValue) }
+        })
+    }
+}
+
+function Get-AzDoTeamArea {
+    <# .SYNOPSIS
+    Equivalent of: azdocli boards area team list
+    #>
+    [CmdletBinding()]
+    param([Parameter(Mandatory)] [string] $Team, [string] $Project)
+    $settings = Invoke-AzDoRequest -Path (Get-BoardsTeamPathInternal (Resolve-AzDoProject $Project) $Team '/_apis/work/teamsettings/teamfieldvalues')
+    ConvertTo-PlanningTeamAreasInternal $Team $settings
+}
+
+function Edit-PlanningTeamAreaInternal {
+    param([string] $Action, [string] $Team, [string] $Path, [string] $Project, [Nullable[bool]] $IncludeSubAreas, [switch] $SetAsDefault)
+    if ($Action -eq 'update' -and $null -eq $IncludeSubAreas -and -not $SetAsDefault) { throw 'Nothing to update: pass -IncludeSubAreas or -SetAsDefault' }
+    $proj = Resolve-AzDoProject $Project
+    $logical = Get-PlanningLogicalPathInternal $proj $Path Area
+    $route = Get-BoardsTeamPathInternal $proj $Team '/_apis/work/teamsettings/teamfieldvalues'
+    $settings = Invoke-AzDoRequest -Path $route
+    $values = @($settings.values | Where-Object { $_ })
+    $found = @($values | Where-Object { $_.value -eq $logical })
+    if ($Action -eq 'add') {
+        if ($found.Count) { throw "'$logical' is already one of the team's areas" }
+        $values += @{ value = $logical; includeChildren = [bool]$IncludeSubAreas }
+    } else {
+        if (-not $found.Count) { throw "'$logical' is not one of the team's areas" }
+        if ($Action -eq 'remove') {
+            if ($settings.defaultValue -eq $logical) { throw "'$logical' is the team's default area; make another area the default before removing it" }
+            $values = @($values | Where-Object { $_.value -ne $logical })
+        } elseif ($null -ne $IncludeSubAreas) { $found[0].includeChildren = [bool]$IncludeSubAreas }
+    }
+    $default = $settings.defaultValue
+    if ($SetAsDefault) { $default = $logical }
+    $body = @{ defaultValue = $default; values = @($values | ForEach-Object { @{ value = $_.value; includeChildren = [bool]$_.includeChildren } }) }
+    ConvertTo-PlanningTeamAreasInternal $Team (Invoke-AzDoRequest -Method PATCH -Path $route -Body $body)
+}
+
+function Add-AzDoTeamArea {
+    <# .SYNOPSIS
+    Equivalent of: azdocli boards area team add
+    #>
+    [CmdletBinding()]
+    param([Parameter(Mandatory)] [string] $Team, [Parameter(Mandatory)] [string] $Path, [switch] $IncludeSubAreas, [switch] $SetAsDefault, [string] $Project)
+    Edit-PlanningTeamAreaInternal -Action add @PSBoundParameters
+}
+
+function Update-AzDoTeamArea {
+    <# .SYNOPSIS
+    Equivalent of: azdocli boards area team update
+    #>
+    [CmdletBinding()]
+    param([Parameter(Mandatory)] [string] $Team, [Parameter(Mandatory)] [string] $Path, [Nullable[bool]] $IncludeSubAreas, [switch] $SetAsDefault, [string] $Project)
+    Edit-PlanningTeamAreaInternal -Action update @PSBoundParameters
+}
+
+function Remove-AzDoTeamArea {
+    <# .SYNOPSIS
+    Equivalent of: azdocli boards area team remove
+    #>
+    [CmdletBinding()]
+    param([Parameter(Mandatory)] [string] $Team, [Parameter(Mandatory)] [string] $Path, [string] $Project)
+    Edit-PlanningTeamAreaInternal -Action remove @PSBoundParameters
+}
+
+function Get-PlanningIterationItemsInternal {
+    param([string] $Project, [string] $Team, [string] $IterationId)
+    $relations = Invoke-AzDoRequest -Path (Get-BoardsTeamPathInternal $Project $Team "/_apis/work/teamsettings/iterations/$IterationId/workitems")
+    $seen = @{}
+    $ids = @(foreach ($relation in $relations.workItemRelations) {
+        $id = [int]$relation.target.id
+        if ($id -and -not $seen.ContainsKey($id)) { $seen[$id] = $true; $id }
+    })
+    $items = @{}
+    Get-BoardsWorkItemBatchInternal $Project $ids | ForEach-Object { $items[[int]$_.id] = $_ }
+    foreach ($id in $ids) {
+        if (-not $items.ContainsKey($id)) { throw "Iteration work item $id is unavailable" }
+        $items[$id]
+    }
+}
+
+function Invoke-PlanningTeamIterationInternal {
+    param([string] $Action, [string] $Team, [string] $Project, [string] $Id, [string] $Path, [string] $DefaultIterationMacro)
+    $proj = Resolve-AzDoProject $Project
+    $iterationId = $null
+    if ($Action -notin @('show-default', 'show-backlog')) {
+        $choices = @('Id', 'Path')
+        if ($Action -eq 'set-default') { $choices += 'DefaultIterationMacro' }
+        $selected = @($choices | Where-Object { $PSBoundParameters.ContainsKey($_) })
+        if ($selected.Count -ne 1) { throw ('Provide exactly one of -' + ($choices -join ', -')) }
+        if ($selected[0] -eq 'Path') { $Id = (Get-AzDoIteration -Path $Path -Project $proj).identifier }
+        if ($selected[0] -ne 'DefaultIterationMacro') {
+            $guid = [guid]::Empty
+            if (-not [guid]::TryParse($Id, [ref]$guid)) { throw "'$Id' is not an iteration ID (GUID)" }
+            $iterationId = $guid.ToString()
+        }
+    }
+    $route = Get-BoardsTeamPathInternal $proj $Team '/_apis/work/teamsettings'
+    switch ($Action) {
+        add { return Invoke-AzDoRequest -Method POST -Path ($route + '/iterations') -Body @{ id = $iterationId } }
+        remove {
+            Invoke-AzDoRequest -Method DELETE -Path ($route + "/iterations/$iterationId") | Out-Null
+            return [pscustomobject]@{ team = $Team; id = $iterationId; removed = $true }
+        }
+        workitems { Get-PlanningIterationItemsInternal $proj $Team $iterationId | ForEach-Object { ConvertTo-BoardsWorkItemInternal $_ }; return }
+    }
+    if ($Action.StartsWith('set-')) {
+        $body = @{}
+        if ($Action -eq 'set-backlog') { $body.backlogIteration = $iterationId }
+        elseif ($selected[0] -eq 'DefaultIterationMacro') { $body.defaultIterationMacro = $DefaultIterationMacro }
+        else { $body.defaultIteration = $iterationId }
+        $settings = Invoke-AzDoRequest -Method PATCH -Path $route -Body $body
+    } else { $settings = Invoke-AzDoRequest -Path $route }
+    if ($Action.EndsWith('backlog')) { return [pscustomobject]@{ team = $Team; backlogIteration = $settings.backlogIteration } }
+    [pscustomobject]@{ team = $Team; defaultIteration = $settings.defaultIteration; defaultIterationMacro = $settings.defaultIterationMacro }
+}
+
+function Get-AzDoTeamIteration {
+    <# .SYNOPSIS
+    Equivalent of: azdocli boards iteration team list
+    #>
+    [CmdletBinding()]
+    param([Parameter(Mandatory)] [string] $Team, [ValidateSet('current')] [string] $Timeframe, [string] $Project)
+    Get-BoardsTeamIterationsInternal (Resolve-AzDoProject $Project) $Team $Timeframe
+}
+
+function Add-AzDoTeamIteration {
+    <# .SYNOPSIS
+    Equivalent of: azdocli boards iteration team add
+    #>
+    [CmdletBinding()]
+    param([Parameter(Mandatory)] [string] $Team, [string] $Id, [string] $Path, [string] $Project)
+    Invoke-PlanningTeamIterationInternal -Action add @PSBoundParameters
+}
+
+function Remove-AzDoTeamIteration {
+    <# .SYNOPSIS
+    Equivalent of: azdocli boards iteration team remove
+    #>
+    [CmdletBinding()]
+    param([Parameter(Mandatory)] [string] $Team, [string] $Id, [string] $Path, [string] $Project)
+    Invoke-PlanningTeamIterationInternal -Action remove @PSBoundParameters
+}
+
+function Get-AzDoTeamIterationWorkItem {
+    <# .SYNOPSIS
+    Equivalent of: azdocli boards iteration team list-work-items
+    #>
+    [CmdletBinding()]
+    param([Parameter(Mandatory)] [string] $Team, [string] $Id, [string] $Path, [string] $Project)
+    Invoke-PlanningTeamIterationInternal -Action workitems @PSBoundParameters
+}
+
+function Get-AzDoTeamDefaultIteration {
+    <# .SYNOPSIS
+    Equivalent of: azdocli boards iteration team show-default-iteration
+    #>
+    [CmdletBinding()]
+    param([Parameter(Mandatory)] [string] $Team, [string] $Project)
+    Invoke-PlanningTeamIterationInternal -Action show-default @PSBoundParameters
+}
+
+function Set-AzDoTeamDefaultIteration {
+    <# .SYNOPSIS
+    Equivalent of: azdocli boards iteration team set-default-iteration
+    #>
+    [CmdletBinding()]
+    param([Parameter(Mandatory)] [string] $Team, [string] $Id, [string] $Path, [string] $DefaultIterationMacro, [string] $Project)
+    Invoke-PlanningTeamIterationInternal -Action set-default @PSBoundParameters
+}
+
+function Get-AzDoTeamBacklogIteration {
+    <# .SYNOPSIS
+    Equivalent of: azdocli boards iteration team show-backlog-iteration
+    #>
+    [CmdletBinding()]
+    param([Parameter(Mandatory)] [string] $Team, [string] $Project)
+    Invoke-PlanningTeamIterationInternal -Action show-backlog @PSBoundParameters
+}
+
+function Set-AzDoTeamBacklogIteration {
+    <# .SYNOPSIS
+    Equivalent of: azdocli boards iteration team set-backlog-iteration
+    #>
+    [CmdletBinding()]
+    param([Parameter(Mandatory)] [string] $Team, [string] $Id, [string] $Path, [string] $Project)
+    Invoke-PlanningTeamIterationInternal -Action set-backlog @PSBoundParameters
+}

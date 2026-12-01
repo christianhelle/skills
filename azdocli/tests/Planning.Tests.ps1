@@ -14,6 +14,74 @@ Describe 'Project area and iteration paths' {
         Assert-True ($requests[1].RawUrl.Contains('Team%20A'))
     }
 
+}
+
+Describe 'Team areas and iterations' {
+        It 'preserves existing areas and default settings while editing a single assignment' {
+            Reset-Test
+            Add-Route $Server -Pattern '/Web/_apis/work/teamsettings/teamfieldvalues\?' -Body @{ defaultValue = 'proj\Web'; values = @(
+                @{ value = 'proj\Web'; includeChildren = $true }, @{ value = 'proj\Shared'; includeChildren = $false }
+            ) }
+            Add-Route $Server -Method PATCH -Pattern '/Web/_apis/work/teamsettings/teamfieldvalues\?' -Body @{ defaultValue = 'proj\Web'; values = @() }
+            Assert-True (Get-AzDoTeamArea -Team Web).areas[0].isDefault
+            Add-AzDoTeamArea -Team Web -Path '\proj\Area\Mobile' -IncludeSubAreas -SetAsDefault | Out-Null
+            $body = Get-RequestJson (Get-Requests $Server -Method PATCH)[0]
+            Assert-Equal 'proj\Mobile' $body.defaultValue
+            Assert-Equal 3 @($body.values).Count
+            Update-AzDoTeamArea -Team Web -Path 'proj\Shared' -IncludeSubAreas $true | Out-Null
+            $body = Get-RequestJson (Get-Requests $Server -Method PATCH)[1]
+            Assert-Equal 'proj\Web' $body.defaultValue
+            Assert-True $body.values[1].includeChildren
+            Remove-AzDoTeamArea -Team Web -Path 'proj\Shared' | Out-Null
+            Assert-Throws { Remove-AzDoTeamArea -Team Web -Path 'proj\Web' } -Like '*default area*'
+            Assert-Throws { Add-AzDoTeamArea -Team Web -Path 'PROJ\shared' } -Like '*already one*'
+            Assert-Throws { Update-AzDoTeamArea -Team Web -Path 'proj\Shared' } -Like '*Nothing to update*'
+            Assert-Equal 3 @(Get-Requests $Server -Method PATCH).Count
+        }
+
+        It 'resolves iteration paths to GUIDs and rejects missing or conflicting selectors' {
+            Reset-Test
+            $guid = '0f8fad5b-d9cb-469f-a165-70867728950e'
+            Add-Route $Server -Pattern '/Web/_apis/work/teamsettings/iterations\?' -Body @{ value = @(@{ id = $guid; name = 'S1' }) }
+            Add-Route $Server -Pattern '/classificationnodes/iterations/S1\?' -Body @{ identifier = $guid }
+            Add-Route $Server -Method POST -Pattern '/Web/_apis/work/teamsettings/iterations\?' -Body @{ id = $guid }
+            Add-Route $Server -Method DELETE -Pattern '/Web/_apis/work/teamsettings/iterations/' -Status 204
+            Assert-Equal 'S1' @(Get-AzDoTeamIteration -Team Web -Timeframe current)[0].name
+            Assert-Equal $guid (Add-AzDoTeamIteration -Team Web -Path 'proj\S1').id
+            Assert-True (Remove-AzDoTeamIteration -Team Web -Id $guid).removed
+            Assert-Throws { Add-AzDoTeamIteration -Team Web } -Like '*Provide exactly one*'
+            Assert-Throws { Add-AzDoTeamIteration -Team Web -Id x -Path y } -Like '*Provide exactly one*'
+            Assert-Throws { Add-AzDoTeamIteration -Team Web -Id nope } -Like '*not an iteration ID*'
+        }
+
+        It 'deduplicates work item relations without changing their order' {
+            Reset-Test
+            $guid = '0f8fad5b-d9cb-469f-a165-70867728950e'
+            Add-Route $Server -Pattern "/iterations/$guid/workitems\?" -Body @{ workItemRelations = @(
+                @{ target = @{ id = 2 } }, @{ target = @{ id = 3 } }, @{ target = @{ id = 2 } }
+            ) }
+            Add-Route $Server -Pattern '/wit/workitems\?' -Body @{ value = @(@{ id = 3; fields = @{ 'System.Title' = 'B' } }, @{ id = 2; fields = @{ 'System.Title' = 'A' } }) }
+            Assert-Equal 'A,B' ((Get-AzDoTeamIterationWorkItem -Team Web -Id $guid | ForEach-Object Title) -join ',')
+            Assert-True ((Get-Requests $Server -Pattern '/wit/workitems\?')[0].PathAndQuery.Contains('ids=2,3'))
+        }
+
+        It 'sets only the requested default or backlog iteration field' {
+            Reset-Test
+            $guid = '0f8fad5b-d9cb-469f-a165-70867728950e'
+            Add-Route $Server -Pattern '/Web/_apis/work/teamsettings\?' -Body @{ defaultIterationMacro = '@currentIteration'; backlogIteration = @{ id = $guid } }
+            Add-Route $Server -Method PATCH -Pattern '/Web/_apis/work/teamsettings\?' -Body @{ defaultIteration = @{ id = $guid }; backlogIteration = @{ id = $guid } }
+            Assert-Equal '@currentIteration' (Get-AzDoTeamDefaultIteration -Team Web).defaultIterationMacro
+            Assert-Equal $guid (Get-AzDoTeamBacklogIteration -Team Web).backlogIteration.id
+            Set-AzDoTeamDefaultIteration -Team Web -DefaultIterationMacro '@currentIteration' | Out-Null
+            Set-AzDoTeamDefaultIteration -Team Web -Id $guid | Out-Null
+            Set-AzDoTeamBacklogIteration -Team Web -Id $guid | Out-Null
+            $bodies = @(Get-Requests $Server -Method PATCH | ForEach-Object { (Get-RequestJson $_ | ConvertTo-Json -Compress) })
+            Assert-Equal ('{"defaultIterationMacro":"@currentIteration"}|{"defaultIteration":"' + $guid + '"}|{"backlogIteration":"' + $guid + '"}') ($bodies -join '|')
+            Assert-Throws { Set-AzDoTeamDefaultIteration -Team Web -Id $guid -DefaultIterationMacro x } -Like '*Provide exactly one*'
+        }
+    }
+
+Describe 'Project path writes' {
     It 'creates renames moves and deletes nodes while refusing root deletion' {
         Reset-Test
         Add-Route $Server -Method POST -Pattern '/classificationnodes/areas' -Body @{ id = 9 }
