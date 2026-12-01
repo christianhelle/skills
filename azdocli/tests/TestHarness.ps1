@@ -208,6 +208,15 @@ function New-TestHome {
     $dir
 }
 
+function Reset-Test {
+    <# Fresh fixture routes and a fresh sign-in as organization 'org' with default project $Project. #>
+    param([string] $Project = 'proj')
+    Clear-Fixture $Server
+    Disconnect-AzDo -All
+    Connect-TestOrganization $Server -Project $Project
+    $Server.State.Requests.Clear()
+}
+
 function Connect-TestOrganization {
     <# Connects the module to the fixture server as organization 'org'. #>
     param($Server, [string] $Project = 'proj', [string] $UserId = '11111111-1111-1111-1111-111111111111')

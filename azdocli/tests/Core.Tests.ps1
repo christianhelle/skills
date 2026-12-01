@@ -1,11 +1,3 @@
-function Reset-Test {
-    param([string] $Project = 'proj')
-    Clear-Fixture $Server
-    Disconnect-AzDo -All
-    Connect-TestOrganization $Server -Project $Project
-    $Server.State.Requests.Clear()
-}
-
 Describe 'Connection and configuration' {
     It 'connects with a PAT using basic authentication and reports the signed-in user' {
         Clear-Fixture $Server
