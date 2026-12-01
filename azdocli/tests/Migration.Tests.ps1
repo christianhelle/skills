@@ -174,6 +174,30 @@ Describe 'Migration service connections' {
 }
 
 Describe 'Migration team configuration' {
+    It 'does not configure partially mapped teams after team creation fails' {
+        $out = Initialize-MigrationFixture
+        Add-Route $Server -Pattern '^/src/_apis/projects/Old/teams\?' -Body @{ value = @(
+            @{ id = 's-web'; name = 'Web' }, @{ id = 's-api'; name = 'API' }
+        ) }
+        Add-Route $Server -Pattern '^/dst/_apis/projects/New/teams\?' -Body @{ value = @(@{ id = 't-web'; name = 'Web' }) }
+        Add-Route $Server -Method POST -Pattern '^/dst/_apis/projects/New/teams\?' -Status 403 -Body @{ message = 'Cannot create team' }
+        Add-Route $Server -Pattern '^/(src/Old|dst/New)/_apis/wit/classificationnodes/iterations\?' -Body @{ name = 'Root' }
+        Add-Route $Server -Pattern '^/src/Old/s-web/_apis/work/boards\?' -Body @{ value = @() }
+        Add-Route $Server -Pattern '^/dst/New/t-web/_apis/work/boards\?' -Body @{ value = @() }
+        Add-Route $Server -Pattern '^/src/Old/s-web/_apis/work/teamsettings/teamfieldvalues\?' -Body @{ defaultValue = 'Old'; values = @() }
+        Add-Route $Server -Pattern '^/src/Old/s-web/_apis/work/teamsettings/iterations\?' -Body @{ value = @() }
+        Add-Route $Server -Pattern '^/src/Old/s-web/_apis/work/teamsettings\?' -Body @{ workingDays = @('monday') }
+        Add-Route $Server -Pattern '^/dst/New/t-web/_apis/work/teamsettings/iterations\?' -Body @{ value = @() }
+        Add-Route $Server -Method PATCH -Pattern '^/dst/New/t-web/_apis/work/teamsettings' -Body @{}
+        Assert-Throws { Invoke-MigrationFixture @{ Phases = 'teams_create,teams_configure'; OutputDir = $out; Yes = $true } } -Like '*finished with errors*'
+        $state = ConvertFrom-Json ([IO.File]::ReadAllText((Join-Path $out 'Old\report.json')))
+        Assert-Equal 'failed' @($state.phases | Where-Object name -eq teams_create)[0].status
+        $configuration = @($state.phases | Where-Object name -eq teams_configure)[0]
+        Assert-Equal 'failed' $configuration.status
+        Assert-True ($configuration.error -like '*requires teams_create*')
+        Assert-Equal 0 @(Get-Requests $Server -Pattern '/teamsettings').Count
+    }
+
     It 'dry-runs new team settings and board details while warning about unmapped iterations' {
         $out = Initialize-MigrationFixture
         Add-Route $Server -Pattern '^/src/_apis/projects/Old/teams\?' -Body @{ value = @(@{ id = 's-web'; name = 'Web' }) }

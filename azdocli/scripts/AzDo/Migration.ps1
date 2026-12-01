@@ -103,9 +103,12 @@ function Assert-MigrationDependenciesInternal {
         $dependency = $script:MigrationDependencies[$name]
         if (-not $dependency) { continue }
         $prior = @($State.phases | Where-Object { $_.name -eq $dependency.Phase })
-        if ($State.id_maps[$dependency.Map].Count -gt 0 -or ($prior.Count -and $prior[0].status -eq 'done')) { continue }
+        $status = $null
+        if ($prior.Count) { $status = $prior[0].status }
+        if ($status -eq 'done') { continue }
         if (-not $Running -and $Selected -contains $dependency.Phase) { continue }
-        throw "Phase '$name' requires $($dependency.Phase) in this run or its completed state and ID maps"
+        if ($status -notin @('failed','in_progress') -and $State.id_maps[$dependency.Map].Count -gt 0) { continue }
+        throw "Phase '$name' requires $($dependency.Phase) to complete successfully or have a valid saved ID map"
     }
 }
 
