@@ -20,6 +20,28 @@ function Invoke-MigrationFixture {
 }
 
 Describe 'Migration work items' {
+    It 'never replays an uncertain comment write when resuming after a partial failure' {
+        $out = Initialize-MigrationFixture
+        Add-Route $Server -Method POST -Pattern '^/src/Old/_apis/wit/wiql\?' -Body @{ workItems = @(@{ id = 1 }) }
+        Add-Route $Server -Pattern '^/src/Old/_apis/wit/workitems/1\?' -Body @{ id = 1; fields = @{ 'System.WorkItemType' = 'Task'; 'System.Title' = 'One' } }
+        Add-Route $Server -Pattern '^/src/Old/_apis/wit/workitems/1/updates\?' -Body @{ value = @() }
+        Add-Route $Server -Method POST -Pattern '^/dst/New/_apis/wit/workitems/\$Task\?' -Body @{ id = 101 }
+        Add-Route $Server -Pattern '^/src/Old/_apis/wit/workItems/1/comments\?' -Body @{ comments = @(
+            @{ id = 11; text = 'First'; createdDate = '2024-01-01T10:00:00Z' },
+            @{ id = 12; text = 'Second'; createdDate = '2024-01-02T10:00:00Z' }
+        ) }
+        Add-Route $Server -Method POST -Pattern '^/dst/New/_apis/wit/workItems/101/comments\?' -Status 500 -Body @{ message = 'outcome unknown' }
+        Add-Route $Server -Method POST -Pattern '^/dst/New/_apis/wit/workItems/101/comments\?' -Body @{ id = 201 } -Times 1
+        Assert-Throws { Invoke-MigrationFixture @{ Phases = 'work_items,wi_comments'; OutputDir = $out; Yes = $true } } -Like '*finished with errors*'
+        Add-Route $Server -Method POST -Pattern '^/dst/New/_apis/wit/workItems/101/comments\?' -Body @{ id = 202 }
+        Assert-Throws { Invoke-MigrationFixture @{ Phases = 'wi_comments'; OutputDir = $out; Yes = $true; Resume = $true } } -Like '*finished with errors*'
+        Assert-Equal 2 @(Get-Requests $Server -Method POST -Pattern '/comments\?').Count
+        $state = ConvertFrom-Json ([IO.File]::ReadAllText((Join-Path $out 'Old\report.json')))
+        Assert-Equal '201' $state.id_maps.work_item_comments.'1:11'
+        Assert-True ($null -ne $state.pending_creations.PSObject.Properties['wi_comments:1:12'])
+        Assert-True (@($state.phases | Where-Object name -eq wi_comments)[0].error -like '*outcome*unknown*')
+    }
+
     It 'reposts paged non-deleted comments in order with their original authors' {
         $out = Initialize-MigrationFixture
         Add-Route $Server -Method POST -Pattern '^/src/Old/_apis/wit/wiql\?' -Body @{ workItems = @(@{ id = 1 }) }
