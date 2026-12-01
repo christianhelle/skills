@@ -1,0 +1,135 @@
+function Reset-Test {
+    param([string] $Project = 'proj')
+    Clear-Fixture $Server
+    Disconnect-AzDo -All
+    Connect-TestOrganization $Server -Project $Project
+    $Server.State.Requests.Clear()
+}
+
+Describe 'Connection and configuration' {
+    It 'connects with a PAT using basic authentication and reports the signed-in user' {
+        Clear-Fixture $Server
+        Add-Route $Server -Pattern '^/org/_apis/connectionData' -Body @{ authenticatedUser = @{ id = 'abc'; providerDisplayName = 'Ada' } }
+        $pat = ConvertTo-SecureString 'secret-pat' -AsPlainText -Force
+        $result = Connect-AzDo -Organization "$($Server.BaseUrl)/org" -Pat $pat
+        Assert-Equal 'Ada' $result.User
+        $auth = (Get-Requests $Server -Pattern 'connectionData')[0].Headers['Authorization']
+        $expected = 'Basic ' + [Convert]::ToBase64String([Text.Encoding]::ASCII.GetBytes(':secret-pat'))
+        Assert-Equal $expected $auth
+    }
+
+    It 'rejects a PAT the service answers with a sign-in page' {
+        Clear-Fixture $Server
+        Add-Route $Server -Pattern '^/org/_apis/connectionData' -Status 203 -ContentType 'text/html' -Body '<html>sign in</html>'
+        $pat = ConvertTo-SecureString 'bad' -AsPlainText -Force
+        Assert-Throws { Connect-AzDo -Organization "$($Server.BaseUrl)/org" -Pat $pat } -Like '*authentication*'
+    }
+
+    It 'reads the PAT from AZURE_DEVOPS_EXT_PAT when none is given' {
+        Clear-Fixture $Server
+        Add-Route $Server -Pattern '^/org/_apis/connectionData' -Body @{ authenticatedUser = @{ id = 'abc'; providerDisplayName = 'Env' } }
+        $env:AZURE_DEVOPS_EXT_PAT = 'env-pat'
+        try { $result = Connect-AzDo -Organization "$($Server.BaseUrl)/org" } finally { Remove-Item Env:\AZURE_DEVOPS_EXT_PAT }
+        Assert-Equal 'Env' $result.User
+        $auth = (Get-Requests $Server -Pattern 'connectionData')[0].Headers['Authorization']
+        Assert-True ($auth -eq 'Basic ' + [Convert]::ToBase64String([Text.Encoding]::ASCII.GetBytes(':env-pat')))
+    }
+
+    It 'maps organization names and hosts to service-specific URLs' {
+        Assert-Equal 'https://dev.azure.com/contoso' (Get-AzDoServiceUrl -Organization 'contoso')
+        Assert-Equal 'https://vssps.dev.azure.com/contoso' (Get-AzDoServiceUrl -Organization 'https://dev.azure.com/contoso/' -Service vssps)
+        Assert-Equal 'https://contoso.vsrm.visualstudio.com' (Get-AzDoServiceUrl -Organization 'https://contoso.visualstudio.com' -Service vsrm)
+        Assert-Equal 'https://tfs.corp/tfs/DefaultCollection' (Get-AzDoServiceUrl -Organization 'https://tfs.corp/tfs/DefaultCollection' -Service vsaex)
+    }
+
+    It 'persists the default project and clears it on logout without touching azdocli files' {
+        Reset-Test -Project 'Alpha'
+        Assert-Equal 'Alpha' (Get-AzDoDefaultProject)
+        $config = Get-Content (Join-Path $env:AZDO_PWSH_HOME 'config.json') -Raw
+        Assert-True ($config -notmatch 'test-pat') 'PAT must never be written in plaintext'
+        Disconnect-AzDo
+        Assert-Equal $null (Get-AzDoDefaultProject)
+        Assert-Throws { Get-AzDoContext } -Like '*Connect-AzDo*'
+    }
+
+    It 'keeps named profiles side by side' {
+        Reset-Test -Project 'Alpha'
+        Add-Route $Server -Pattern '^/other/_apis/connectionData' -Body @{ authenticatedUser = @{ id = 'x'; providerDisplayName = 'Other' } }
+        $pat = ConvertTo-SecureString 'other-pat' -AsPlainText -Force
+        Connect-AzDo -Organization "$($Server.BaseUrl)/other" -Pat $pat -Profile 'second' | Out-Null
+        Assert-Equal "$($Server.BaseUrl)/org" (Get-AzDoContext).Organization
+        Assert-Equal "$($Server.BaseUrl)/other" (Get-AzDoContext -Profile 'second').Organization
+    }
+
+    It 'stores a persisted PAT only in protected form' {
+        if (-not (($PSVersionTable.PSVersion.Major -le 5) -or $IsWindows)) { return }
+        Clear-Fixture $Server
+        Add-Route $Server -Pattern '^/org/_apis/connectionData' -Body @{ authenticatedUser = @{ id = 'abc'; providerDisplayName = 'Ada' } }
+        $pat = ConvertTo-SecureString 'persist-me' -AsPlainText -Force
+        Connect-AzDo -Organization "$($Server.BaseUrl)/org" -Pat $pat -Profile 'saved' -Persist | Out-Null
+        $config = Get-Content (Join-Path $env:AZDO_PWSH_HOME 'config.json') -Raw
+        Assert-True ($config -notmatch 'persist-me')
+        Assert-True ($config -match 'protectedPat')
+        Disconnect-AzDo -Profile 'saved'
+        Assert-True ((Get-Content (Join-Path $env:AZDO_PWSH_HOME 'config.json') -Raw) -notmatch 'protectedPat')
+    }
+}
+
+Describe 'Transport' {
+    It 'reports service failures with status and message but never the PAT' {
+        Reset-Test
+        Add-Route $Server -Pattern '^/org/proj/_apis/git/repositories' -Status 401 -Body @{ message = 'Access denied' }
+        $err = $null
+        try { Invoke-AzDoRequest -Path 'proj/_apis/git/repositories' } catch { $err = $_ }
+        Assert-True ($err.Exception.Message -like '*401*Access denied*')
+        Assert-True ($err.Exception.Message -notmatch 'test-pat')
+        Assert-True ($err.Exception.Message -notmatch 'dGVzdC1wYXQ')
+    }
+
+    It 'follows continuation tokens and returns every page' {
+        Reset-Test
+        Add-Route $Server -Pattern 'items\?.*continuationToken=p2' -Body @{ value = @(@{ n = 3 }) }
+        Add-Route $Server -Pattern 'items\?' -Times 1 -Headers @{ 'x-ms-continuationtoken' = 'p2' } -Body @{ value = @(@{ n = 1 }, @{ n = 2 }) }
+        $items = @(Invoke-AzDoPagedRequest -Path 'proj/_apis/items')
+        Assert-Equal 3 $items.Count
+        Assert-Equal 3 $items[2].n
+    }
+
+    It 'adds api-version and encodes query values' {
+        Reset-Test
+        Add-Route $Server -Pattern 'search' -Body @{ ok = $true }
+        Invoke-AzDoRequest -Path 'proj/_apis/search' -Query @{ name = 'a b&c' } | Out-Null
+        $raw = (Get-Requests $Server -Pattern 'search')[0].RawUrl
+        Assert-True ($raw -match 'api-version=7\.1') $raw
+        Assert-True ($raw -match 'name=a%20b%26c') $raw
+    }
+
+    It 'drops credentials when redirected to another host' {
+        Reset-Test
+        $other = Start-FixtureServer
+        try {
+            Add-Route $other -Pattern '^/blob' -ContentType 'application/octet-stream' -Bytes ([byte[]](1, 2, 3))
+            Add-Route $Server -Pattern 'redirect' -Status 302 -Headers @{ Location = "$($other.BaseUrl)/blob" }
+            $out = Join-Path $env:AZDO_PWSH_HOME 'blob.bin'
+            Invoke-AzDoRequest -Path 'proj/_apis/redirect' -OutFile $out | Out-Null
+            Assert-Equal 3 ([IO.File]::ReadAllBytes($out).Length)
+            Assert-True (-not (Get-Requests $other -Pattern 'blob')[0].Headers.ContainsKey('Authorization'))
+        } finally { Stop-FixtureServer $other }
+    }
+
+    It 'resolves @me, identity IDs and emails' {
+        Reset-Test
+        Add-Route $Server -Pattern '^/org/_apis/identities\?.*filterValue=alice@example.com' -Body @{ value = @(@{ id = 'aaaa'; providerDisplayName = 'Alice' }) }
+        Assert-Equal '11111111-1111-1111-1111-111111111111' (Resolve-AzDoIdentity '@me').Id
+        Assert-Equal 'aaaa' (Resolve-AzDoIdentity 'alice@example.com').Id
+        Assert-Equal '22222222-2222-2222-2222-222222222222' (Resolve-AzDoIdentity '22222222-2222-2222-2222-222222222222').Id
+        Add-Route $Server -Pattern '^/org/_apis/identities' -Body @{ value = @() }
+        Assert-Throws { Resolve-AzDoIdentity 'nobody@example.com' } -Like '*nobody@example.com*'
+    }
+
+    It 'requires a project when no default is configured' {
+        Reset-Test -Project ''
+        Assert-Throws { Resolve-AzDoProject '' } -Like '*project*'
+        Assert-Equal 'X' (Resolve-AzDoProject 'X')
+    }
+}
