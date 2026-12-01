@@ -94,6 +94,14 @@ Describe 'Migration project creation' {
 }
 
 Describe 'Migration preflight and state' {
+    It 'refuses resume if a project was replaced under the same name' {
+        $out = Initialize-MigrationFixture
+        Invoke-MigrationFixture @{ Phases = 'process'; DryRun = $true; OutputDir = $out } | Out-Null
+        Add-Route $Server -Pattern '^/dst/_apis/projects\?' -Body @{ value = @(@{ id = 'different-project'; name = 'New' }) }
+        Assert-Throws { Invoke-MigrationFixture @{ Phases = 'process'; DryRun = $true; OutputDir = $out; Resume = $true } } -Like '*project identity changed*'
+        Assert-Equal 0 @(Get-Requests $Server | Where-Object Method -ne GET).Count
+    }
+
     It 'rejects unknown phases missing resume state and source-target identity collisions without requests' {
         $out = Initialize-MigrationFixture
         Assert-Throws { Invoke-MigrationFixture @{ Phases = 'bogus'; DryRun = $true; OutputDir = $out } } -Like '*Unknown migration phase*'

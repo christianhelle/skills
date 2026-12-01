@@ -185,6 +185,7 @@ function Invoke-MigrationProjectItemInternal {
     if ($status.status -ne 'succeeded') { throw 'Project creation has not completed; inspect its operation before resuming' }
     $Context.TargetProject = Get-MigrationProjectsInternal $Context.Target.Session | Where-Object { $_.name -eq $Context.Target.Project } | Select-Object -First 1
     if (-not $Context.TargetProject) { throw 'The created project is not visible yet; inspect it before resuming' }
+    $Context.State.identity.target_project_id = $Context.TargetProject.id
     Add-MigrationMapInternal $Tracker projects $Context.SourceProject.id $Context.TargetProject.id
 }
 
@@ -271,6 +272,12 @@ function Invoke-AzDoMigrateProject {
         $context.SourceProject = Get-MigrationProjectsInternal $context.Source.Session | Where-Object { $_.name -eq $Source } | Select-Object -First 1
         if (-not $context.SourceProject) { throw "Source project '$Source' not found" }
         $context.TargetProject = Get-MigrationProjectsInternal $context.Target.Session | Where-Object { $_.name -eq $Target } | Select-Object -First 1
+        foreach ($side in @('source','target')) {
+            $info = $context.($side + 'Project')
+            $key = $side + '_project_id'
+            if ($state.identity[$key] -and $state.identity[$key] -ne $info.id) { throw "The $side project identity changed; its saved ID no longer matches. Start a new migration rather than reusing old ID maps." }
+            if ($info.id) { $state.identity[$key] = $info.id }
+        }
         if (-not $context.TargetProject -and (-not $CreateTarget -or $selected -notcontains 'project')) {
             throw "Target project '$Target' is missing; use -CreateTarget and select the project phase"
         }
