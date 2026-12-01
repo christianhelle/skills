@@ -3,13 +3,13 @@
 **Status: partial implementation; full fallback parity is not delivered.**
 
 This inventory defines the compatibility target, not proof that every operation
-works. The connection/transport module and offline fixture harness are committed.
-Domain implementation and verification are still in progress. Do not advertise
-full parity or select an unimplemented operation.
+works. The domain helpers and experimental migration have offline fixture
+coverage, but full parity and live interoperability remain unverified. Do not
+advertise full parity or select an unimplemented operation.
 
 | Delivered area | Implementation | Recipe | Offline evidence |
 |---|---|---|---|
-| Connection/configuration and transport | `scripts/AzDo/Core.ps1` | [Setup](../POWERSHELL.md) | `tests/Core.Tests.ps1` (18 scenarios) |
+| Connection/configuration and transport | `scripts/AzDo/Core.ps1` | [Setup](../POWERSHELL.md) | `tests/Core.Tests.ps1` (20 scenarios) |
 | Projects, teams, members and processes | `scripts/AzDo/Projects.ps1` | [Projects](powershell/projects.md) | `tests/Projects.Tests.ps1` (10 scenarios) |
 | User entitlements | `scripts/AzDo/Users.ps1` | [Users](powershell/users.md) | `tests/Users.Tests.ps1` (9 scenarios) |
 | Wiki | `scripts/AzDo/Wiki.ps1` | [Wiki](powershell/wiki.md) | `tests/Wiki.Tests.ps1` (8 scenarios) |
@@ -20,15 +20,16 @@ full parity or select an unimplemented operation.
 | Artifact browsing and native Universal Package download | `scripts/AzDo/Artifacts.ps1`, `scripts/AzDo/Xpress.ps1` | [Artifacts](powershell/artifacts.md) | `tests/Artifacts.Tests.ps1` (11 scenarios, including an explicit unsupported-publish gate) |
 | Work items, attachments, links, history, queries and backlogs | `scripts/AzDo/Boards.ps1` | [Boards](powershell/boards.md) | `tests/Boards.Tests.ps1` (19 scenarios) |
 | Sprint summaries/capacity and project/team area/iteration settings | `scripts/AzDo/Planning.ps1` | [Planning](powershell/planning.md) | `tests/Planning.Tests.ps1` (15 scenarios) |
+| Experimental project and batch migration | `scripts/AzDo/Migration*.ps1` | [Migration](powershell/migration.md) | `tests/Migration.Tests.ps1` (43 scenarios) |
 
-All 137 available scenarios pass locally on both Windows runtimes. This records
-implemented behavior, not exhaustive option coverage or live interoperability.
-Package publishing and migration remain unimplemented.
+All 182 offline scenarios pass locally on PowerShell 7.7.0 and Windows
+PowerShell 5.1. This records tested behavior, not exhaustive option coverage or
+live interoperability. Universal Package publishing remains unimplemented.
 
 Connection evidence: `scripts/AzDo/Core.ps1` and `tests/Core.Tests.ps1` cover PAT
 sign-in, named profiles, protected Windows persistence, default projects,
 credential isolation, empty binary uploads, response content headers and
-connection-aware paging and credential-echo redaction. All 18 core scenarios pass locally on PowerShell 7.7.0
+connection-aware paging and credential-echo redaction. All 20 core scenarios pass locally on PowerShell 7.7.0
 and Windows PowerShell 5.1. Live-service and macOS/Linux runs are **not run**.
 Universal Package publishing remains blocked by the protocol feasibility gate
 below.
@@ -244,14 +245,19 @@ project selection, absolute/work-item/relative paths, and ID/path rules.
 Contracts: [project](../REFERENCE.md#azdocli-migrate-project),
 [batch](../REFERENCE.md#azdocli-migrate-batch), and the pinned
 [upstream fidelity contract](https://github.com/christianhelle/azdocli/blob/f36a02f5f88da00e35a13e72803ed71a6a552737/docs/migrate.md).
+The PowerShell handlers for all listed phases are covered by local fixtures,
+not live-service verification. See the [migration guide](powershell/migration.md)
+for usage and safety limits.
 
 Project runs require source/target profiles, source and optional target project,
 optional target creation, phase inclusion/skipping, dry-run, fail-fast, resume,
 state/output paths, bounded concurrency (default 4), and confirmations.
 Batch runs require the manifest, default/project option merging, isolated
 per-project state/artifacts, dry-run, fail-fast, resume, and confirmations.
+The PowerShell implementation currently executes sequentially; `concurrency`
+is a maximum bound, not a guarantee of parallel execution.
 
-| Phase | Existing fidelity to match |
+| Phase | Intended upstream fidelity |
 |---|---|
 | `project` | Create target only when requested; compatible existing process required |
 | `process` | Upstream placeholder export only; no automatic process import |

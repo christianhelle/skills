@@ -1,6 +1,6 @@
 ---
 name: azdocli
-description: Interact with Azure DevOps via azdocli for repository browsing, PRs and linked work items, pipelines and runs, classic releases, Azure Artifacts feeds and Universal Packages, work items, area and iteration paths, sprints and backlogs, saved queries, projects, teams, and processes. Use when managing repositories, listing my pull requests, queueing or inspecting pipeline runs, releasing a specific build, downloading or publishing Universal Packages, creating or updating work items and their tags, links, attachments, acceptance criteria or history, planning a sprint, sizing or estimating work, reordering a backlog, running a saved query, managing sprints/iterations or area paths, discovering teams or process templates, creating pull requests, or checking for and installing a newer azdocli. Falls back to a bundled pure PowerShell module on managed machines where azdocli cannot be installed.
+description: Interact with Azure DevOps via azdocli for repository browsing, PRs and linked work items, pipelines and runs, classic releases, Azure Artifacts feeds and Universal Packages, work items, area and iteration paths, sprints and backlogs, saved queries, projects, teams, processes, and experimental project migration. Use when managing repositories, listing my pull requests, queueing or inspecting pipeline runs, releasing a specific build, downloading or publishing Universal Packages, creating or updating work items and their tags, links, attachments, acceptance criteria or history, planning a sprint, sizing or estimating work, reordering a backlog, running a saved query, managing sprints/iterations or area paths, discovering teams or process templates, creating pull requests, migrating projects, or checking for and installing a newer azdocli. Falls back to a bundled pure PowerShell module on managed machines where azdocli cannot be installed.
 ---
 
 # azdocli
@@ -12,7 +12,7 @@ CLI tool for Azure DevOps: <https://github.com/christianhelle/azdocli>
 This skill has an application backend and a bundled PowerShell fallback:
 
 1. **azdocli** (preferred). Use it whenever it runs: `azdocli --version` succeeds.
-2. **PowerShell** (partial fallback). A pure PowerShell module that ships with this skill in `scripts/AzDo`. It is meant for enterprise-managed machines where installing or running azdocli is not allowed. It needs Windows PowerShell 5.1 or PowerShell 7+, plus existing Git for cloning. Currently implemented: connection/configuration, repositories/PRs, work items/planning, pipelines/releases, artifact browsing and Universal Package download, projects/teams/processes, user entitlements and wiki. Package publishing and migration remain unavailable. Read [POWERSHELL.md](POWERSHELL.md) before using it.
+2. **PowerShell** (partial fallback). A pure PowerShell module that ships with this skill in `scripts/AzDo`. It is meant for enterprise-managed machines where installing or running azdocli is not allowed. It needs Windows PowerShell 5.1 or PowerShell 7+, plus existing Git for cloning or migration. It supports the documented domains and experimental migration with the limitations in [POWERSHELL.md](POWERSHELL.md). Universal Package publishing remains unavailable, and live service interoperability has not been verified.
 
 Pick the backend once, at the start of the task:
 
@@ -292,6 +292,7 @@ Feeds are organization-scoped by default; pass `--project` (or `--scope project`
 | **boards sprint / backlog** | `boards sprint show/capacity/set-capacity/set-days-off`; `boards backlog list` for the product backlog in order |
 | **boards query** | `boards query --wiql <query>` or `--saved <path-or-id>`; `boards queries` lists the saved ones |
 | **boards area / iteration** | `boards area project ...`/`boards area team ...` and `boards iteration project ...`/`boards iteration team ...` to manage paths, team assignments, and default/backlog iterations |
+| **migrate** | `migrate project` or `migrate batch` for experimental project migration; see the [PowerShell limitations](references/powershell/migration.md) before using the fallback |
 | **self update** | `azdocli --version` — what you have; `check-update` — is there a newer one; `update` — install it (refuses if a package manager owns the binary, naming the command to use instead) |
 | **projects** | `azdocli projects list`; discover teams with `projects teams`, members with `projects members --team <team>`, and templates with `projects processes` |
 

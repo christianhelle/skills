@@ -1,6 +1,6 @@
 # PowerShell backend
 
-The PowerShell backend is a pure PowerShell module that ships with this skill in `scripts/AzDo`, intended for enterprise-managed machines where azdocli cannot run. **Implementation is partial:** connection, repositories/PRs, work items/planning, pipelines/releases, artifact browsing and Universal Package download, projects/teams/processes, users and wiki are available. Package publishing and migration workflows are not implemented yet. Use it only when [SKILL.md](SKILL.md#choosing-a-backend) says to, and do not substitute a missing function with a guessed REST call.
+The PowerShell backend is a pure PowerShell module that ships with this skill in `scripts/AzDo`, intended for enterprise-managed machines where azdocli cannot run. **Implementation is partial:** the documented domains and experimental migration have offline-tested helpers, but Universal Package publishing is unavailable. Live service interoperability has not been verified. Use it only when [SKILL.md](SKILL.md#choosing-a-backend) says to, and do not substitute a missing function with a guessed REST call.
 
 It needs:
 
@@ -51,7 +51,7 @@ Azure DevOps Server works too. Pass the collection URL (for example `https://tfs
 ## Conventions
 
 - Functions are named `Verb-AzDoNoun`. Each one's help starts with `Equivalent of: azdocli ...` (`Get-Help <function>`). `Get-Command -Module AzDo` lists them all.
-- Parameters mirror azdocli flags: `--project` is `-Project`, `--repo` is `-Repo`, `--yes` is `-Yes`, `--web` is `-Web`. Defaults, filters and validation are the same.
+- Parameters generally mirror azdocli flags: `--project` is `-Project`, `--repo` is `-Repo`, `--yes` is `-Yes`, `--web` is `-Web`. Consult the command maps for supported options and differences.
 - Results are PowerShell objects, not text. For JSON, pipe to `ConvertTo-Json -Depth 10`; for tables, use `Format-Table`. Present the results to the user the same way you would present azdocli output.
 - Commands azdocli asks to confirm never prompt here. Without `-Yes` they stop with "Confirmation required". Confirm with the user, then re-run with `-Yes`.
 - Errors carry the HTTP status and the Azure DevOps message, never the PAT.
@@ -74,11 +74,12 @@ The implemented domains have command maps and examples. Pending domains must con
 | Projects, teams, processes | [references/powershell/projects.md](references/powershell/projects.md) |
 | Users | [references/powershell/users.md](references/powershell/users.md) |
 | Wiki | [references/powershell/wiki.md](references/powershell/wiki.md) |
-| Migration (experimental) | Not implemented |
+| Migration (experimental) | [references/powershell/migration.md](references/powershell/migration.md) |
 
 ## Known differences from azdocli
 
 - **Universal Package publish** is not supported yet. The required dedup upload contract has not been established, and this backend won't guess it or run Microsoft's ArtifactTool. Publish from a machine where azdocli is allowed. Consult the parity checklist for download implementation and verification status.
+- **Migration** is experimental and has only been exercised with local fixtures. It runs sequentially and has important fidelity and safety limits; read the [migration guide](references/powershell/migration.md) before using it.
 - Self-update commands (`azdocli update`, `check-update`, `--version`) have no equivalent. The module updates with the skill.
 - Output formats (`-o json|yaml|markdown`) are replaced by PowerShell objects. Use `ConvertTo-Json`, `ConvertTo-Csv` or `Format-Table`.
 
@@ -91,11 +92,11 @@ pwsh -NoProfile -File <skill-dir>/tests/Run-Tests.ps1          # PowerShell 7
 powershell -NoProfile -File <skill-dir>/tests/Run-Tests.ps1    # Windows PowerShell 5.1
 ```
 
-The tests run offline against a local HTTP fixture server and need no Azure DevOps access.
+The tests run offline against local HTTP fixtures and isolated local Git repositories; they need no Azure DevOps access.
 
 ## Opt-in service verification
 
-Live Azure DevOps Services and Server verification has not been performed. Offline fixtures do not establish service interoperability or cross-platform compatibility; the CI workflow exercises PowerShell 7 on Windows, macOS and Linux, plus Windows PowerShell 5.1.
+Live Azure DevOps Services and Server verification has not been performed. Offline fixtures do not establish service interoperability or cross-platform compatibility; the CI workflow targets PowerShell 7 on Windows, macOS and Linux, plus Windows PowerShell 5.1.
 
 For an authorized live check, sign in locally with a least-privilege PAT and select a disposable project. Begin with repository, work-item and pipeline reads. Obtain explicit permission before creating or modifying resources, including package uploads, migration, and cleanup.
 
