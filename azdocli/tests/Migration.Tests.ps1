@@ -19,6 +19,27 @@ function Invoke-MigrationFixture {
     Invoke-AzDoMigrateProject -SourceProfile src -TargetProfile dst -Source Old -Target New -WarningAction SilentlyContinue @Options
 }
 
+Describe 'Migration test plans' {
+    It 'exports paged plans with nested suites and their test cases without target writes' {
+        $out = Initialize-MigrationFixture
+        Add-Route $Server -Pattern '^/src/Old/_apis/testplan/plans\?' -Body @{ value = @() }
+        Add-Route $Server -Pattern '^/src/Old/_apis/testplan/plans\?(?!.*continuationToken)' -Headers @{ 'x-ms-continuationtoken' = 'page-2' } -Body @{ value = @(@{ id = 7; name = 'Regression' }) }
+        Add-Route $Server -Pattern '^/src/Old/_apis/testplan/plans/7\?' -Body @{ id = 7; name = 'Regression'; areaPath = 'Old' }
+        Add-Route $Server -Pattern '^/src/Old/_apis/testplan/Plans/7/suites\?' -Body @{ value = @(@{ id = 10; children = @(@{ id = 11; name = 'Smoke' }) }) }
+        Add-Route $Server -Pattern '^/src/Old/_apis/testplan/Plans/7/Suites/10/TestCase\?' -Body @{ value = @() }
+        Add-Route $Server -Pattern '^/src/Old/_apis/testplan/Plans/7/Suites/11/TestCase\?' -Body @{ value = @(@{ workItem = @{ id = 321; name = 'Can sign in' } }) }
+        $result = Invoke-MigrationFixture @{ Phases = 'test_plans'; OutputDir = $out; DryRun = $true }
+        $export = ConvertFrom-Json ([IO.File]::ReadAllText((Join-Path $result.OutputDirectory 'test-plans\plan-7.json')))
+        Assert-True $export.exportOnly
+        Assert-Equal 'Smoke' $export.suites[0].children[0].name
+        Assert-Equal 321 @($export.testCasesBySuite | Where-Object suiteId -eq 11)[0].testCases[0].workItem.id
+        Assert-Equal 2 @(Get-Requests $Server -Pattern '/testplan/plans\?').Count
+        Assert-Equal 2 @(Get-Requests $Server -Pattern '/TestCase\?').Count
+        Assert-Equal 0 @(Get-Requests $Server | Where-Object Method -ne GET).Count
+        Assert-Equal 1 @($result.Phases | Where-Object name -eq test_plans)[0].items_done
+    }
+}
+
 Describe 'Migration variable groups' {
     It 'blanks secrets in exports and writes while binding groups to the target project and resuming safely' {
         $out = Initialize-MigrationFixture

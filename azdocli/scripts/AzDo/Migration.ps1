@@ -9,6 +9,7 @@ $script:MigrationPhaseHandlers = @{
     teams_create = 'Invoke-MigrationTeamsCreatePhaseInternal'; teams_configure = 'Invoke-MigrationTeamsConfigurePhaseInternal'
     service_connections = 'Invoke-MigrationServiceConnectionsPhaseInternal'
     variable_groups = 'Invoke-MigrationVariableGroupsPhaseInternal'
+    test_plans = 'Invoke-MigrationTestPlansPhaseInternal'
 }
 $script:MigrationFidelity = @{
     process = 'upstream export placeholder; process customizations are not imported'; project = 'recreated; compatible target process required'
@@ -16,6 +17,7 @@ $script:MigrationFidelity = @{
     teams_create = 'recreated; team memberships and permissions are not migrated'; teams_configure = 'recreated; unmapped iterations require manual follow-up'
     service_connections = 'export-only; authorization parameters omitted; manual recreation required'
     variable_groups = 'recreated; secret values blanked; linked providers require manual reconfiguration'
+    test_plans = 'export-only; plans suites and test cases; manual import required'
 }
 $script:MigrationDependencies = @{ teams_configure = @{ Phase = 'teams_create'; Map = 'teams' } }
 

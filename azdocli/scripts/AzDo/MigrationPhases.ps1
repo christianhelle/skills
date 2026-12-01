@@ -210,6 +210,46 @@ function Invoke-MigrationTeamsConfigurePhaseInternal {
     Invoke-MigrationItemsInternal $Context $Summary $items.ToArray() 'Invoke-MigrationTeamConfigureItemInternal'
 }
 
+function Invoke-MigrationTestPlansPhaseInternal {
+    param($Context, $Summary)
+    $path = (ConvertTo-AzDoSegment $Context.Source.Project) + '/_apis/testplan/plans'
+    $plans = @(Invoke-AzDoPagedRequest -Path $path -Query @{ includePlanDetails = $true } -ApiVersion '7.1-preview' -Session $Context.Source.Session)
+    $items = @($plans | ForEach-Object { @{ Key = [string]$_.id; Data = $_ } })
+    if ($items.Count) {
+        $note = 'Test plans are exported only; manual import is required on the target'
+        $Summary.warnings += $note
+        Write-Warning $note
+    }
+    Invoke-MigrationItemsInternal $Context $Summary $items 'Invoke-MigrationTestPlanItemInternal'
+}
+
+function Get-MigrationSuiteIdsInternal {
+    param($Suites)
+    foreach ($suite in $Suites) {
+        if (-not $suite.id) { throw 'A source test suite has no ID; its export would be incomplete' }
+        [string]$suite.id
+        if ($suite.children) { Get-MigrationSuiteIdsInternal $suite.children }
+    }
+}
+
+function Invoke-MigrationTestPlanItemInternal {
+    param($Context, $Data, $Tracker)
+    $id = ConvertTo-AzDoSegment ([string]$Data.id)
+    $base = (ConvertTo-AzDoSegment $Context.Source.Project) + '/_apis/testplan/Plans/' + $id
+    $options = @{ ApiVersion = '7.1-preview'; Session = $Context.Source.Session }
+    $plan = Invoke-AzDoRequest -Path $base @options
+    $suites = @(Invoke-AzDoPagedRequest -Path ($base + '/suites') -Query @{ expand = 'Children'; asTreeView = $true } @options)
+    $cases = @(foreach ($suiteId in @(Get-MigrationSuiteIdsInternal $suites | Select-Object -Unique)) {
+        $path = $base + '/Suites/' + (ConvertTo-AzDoSegment $suiteId) + '/TestCase'
+        $testCases = @(Invoke-AzDoPagedRequest -Path $path -Query @{ expand = $true; isRecursive = $false } @options)
+        @{ suiteId = $suiteId; testCases = $testCases }
+    })
+    $file = 'plan-' + (ConvertTo-MigrationSafeNameInternal ([string]$Data.id)) + '.json'
+    Write-MigrationJsonInternal (Join-Path (Join-Path $Context.ProjectDir 'test-plans') $file) @{
+        plan = $plan; listedPlan = $Data; suites = $suites; testCasesBySuite = $cases; exportOnly = $true
+    }
+}
+
 function Invoke-MigrationVariableGroupsPhaseInternal {
     param($Context, $Summary)
     $path = (ConvertTo-AzDoSegment $Context.Source.Project) + '/_apis/distributedtask/variablegroups'
