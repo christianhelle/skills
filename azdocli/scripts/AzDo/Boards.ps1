@@ -97,3 +97,111 @@ function Get-AzDoWorkItem {
     }
     ConvertTo-BoardsWorkItemInternal (Get-BoardsWorkItemRawInternal $proj $number)
 }
+
+function Resolve-BoardsTypeInternal {
+    param([string] $Type)
+    if ($script:BoardsTypeAliases.ContainsKey($Type)) { return $script:BoardsTypeAliases[$Type] }
+    $Type
+}
+
+function Get-BoardsStatesInternal {
+    param([string] $Project, [string] $Type)
+    Invoke-AzDoPagedRequest -Path (Get-BoardsProjectPathInternal $Project ('/_apis/wit/workitemtypes/' + (ConvertTo-AzDoSegment $Type) + '/states'))
+}
+
+function Get-AzDoWorkItemType {
+    <# .SYNOPSIS
+    Equivalent of: azdocli boards work-item types
+    #>
+    [CmdletBinding()]
+    param([string] $Project)
+    Invoke-AzDoPagedRequest -Path (Get-BoardsProjectPathInternal (Resolve-AzDoProject $Project) '/_apis/wit/workitemtypes')
+}
+
+function Get-AzDoWorkItemState {
+    <# .SYNOPSIS
+    Equivalent of: azdocli boards work-item states
+    #>
+    [CmdletBinding()]
+    param([Parameter(Mandatory, Position = 0)] [string] $WorkItemType, [string] $Project)
+    $type = Resolve-BoardsTypeInternal $WorkItemType
+    $states = @(Get-BoardsStatesInternal (Resolve-AzDoProject $Project) $type)
+    if (-not $states.Count) { throw "Work item type '$type' was not found; Get-AzDoWorkItemType lists them" }
+    $states
+}
+
+function Get-AzDoWorkItemComment {
+    <# .SYNOPSIS
+    Equivalent of: azdocli boards work-item comment list
+    #>
+    [CmdletBinding()]
+    param([Parameter(Mandatory)] [string] $Id, [ValidateRange(1, 2147483647)] [int] $Top, [string] $Project)
+    $number = ConvertTo-BoardsIdInternal $Id
+    $proj = Resolve-AzDoProject $Project
+    $query = @{}
+    $count = 0
+    while ($true) {
+        if ($Top) { $query['$top'] = $Top - $count }
+        $page = Invoke-AzDoRequest -Path (Get-BoardsProjectPathInternal $proj "/_apis/wit/workItems/$number/comments") -Query $query -ApiVersion '7.1-preview.4'
+        $comments = @($page.comments | Where-Object { $null -ne $_ })
+        foreach ($comment in $comments) {
+            if ($Top -and $count -ge $Top) { return }
+            $count++
+            $comment
+        }
+        if (-not $page.continuationToken -or -not $comments.Count -or ($Top -and $count -ge $Top)) { return }
+        $query.continuationToken = $page.continuationToken
+    }
+}
+
+function Add-AzDoWorkItemComment {
+    <# .SYNOPSIS
+    Equivalent of: azdocli boards work-item comment add
+    #>
+    [CmdletBinding()]
+    param([Parameter(Mandatory)] [string] $Id, [Parameter(Mandatory)] [string] $Message, [string] $Project)
+    $number = ConvertTo-BoardsIdInternal $Id
+    $proj = Resolve-AzDoProject $Project
+    Invoke-AzDoRequest -Method POST -Path (Get-BoardsProjectPathInternal $proj "/_apis/wit/workItems/$number/comments") -Body @{ text = $Message } -ApiVersion '7.1-preview.4'
+}
+
+function Invoke-AzDoWorkItemQuery {
+    <# .SYNOPSIS
+    Equivalent of: azdocli boards query
+    #>
+    [CmdletBinding()]
+    param([string] $Wiql, [string] $Saved, [string] $Project, [ValidateRange(1, 2147483647)] [int] $Limit = 50)
+    $hasWiql = $PSBoundParameters.ContainsKey('Wiql')
+    $hasSaved = $PSBoundParameters.ContainsKey('Saved')
+    if ($hasWiql -and $hasSaved) { throw '-Wiql cannot be used with -Saved' }
+    if (-not $hasWiql -and -not $hasSaved) { throw 'Provide -Wiql or -Saved' }
+    $proj = Resolve-AzDoProject $Project
+    if ($hasSaved) {
+        $path = ($Saved.Split('/') | Where-Object { $_ } | ForEach-Object { ConvertTo-AzDoSegment $_ }) -join '/'
+        $query = Invoke-AzDoRequest -Path (Get-BoardsProjectPathInternal $proj "/_apis/wit/queries/$path") -Query @{ '$expand' = 'wiql' }
+        if ($query.isFolder) { throw "'$Saved' is a query folder, not a query. Use Get-AzDoSavedQuery" }
+        if ($query.queryType -and $query.queryType -ne 'flat') { throw "'$Saved' is a $($query.queryType) query; only flat queries can be run with -Saved" }
+        $Wiql = $query.wiql
+    }
+    if (-not $Wiql.Trim()) { throw 'The query has no WIQL to run' }
+    Invoke-BoardsWiqlInternal $proj $Wiql $Limit
+}
+
+function ConvertTo-BoardsQueryTreeInternal {
+    param($Items, [int] $Depth)
+    foreach ($item in $Items) {
+        [pscustomobject]@{ depth = $Depth; name = $item.name; path = $item.path; id = $item.id; isFolder = [bool]$item.isFolder; queryType = $item.queryType }
+        ConvertTo-BoardsQueryTreeInternal $item.children ($Depth + 1)
+    }
+}
+
+function Get-AzDoSavedQuery {
+    <# .SYNOPSIS
+    Equivalent of: azdocli boards queries
+    #>
+    [CmdletBinding()]
+    param([string] $Project, [ValidateRange(1, 2)] [int] $Depth = 2)
+    $proj = Resolve-AzDoProject $Project
+    $result = Invoke-AzDoRequest -Path (Get-BoardsProjectPathInternal $proj '/_apis/wit/queries') -Query @{ '$depth' = $Depth }
+    ConvertTo-BoardsQueryTreeInternal $result.value 0
+}

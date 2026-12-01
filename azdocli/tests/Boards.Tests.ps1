@@ -25,6 +25,60 @@ Describe 'Work item list and show' {
         Assert-Equal 0 @(Get-Requests $Server -Pattern 'workitems/9').Count
     }
 
+    Describe 'Work item metadata comments and saved queries' {
+        It 'resolves process type aliases for states and explains missing types' {
+            Reset-Test
+            Add-Route $Server -Pattern '/workitemtypes/Product Backlog Item/states\?' -Body @{ value = @(@{ name = 'New'; category = 'Proposed' }) }
+            Add-Route $Server -Pattern '/workitemtypes/Spike/states\?' -Body @{ value = @() }
+            Add-Route $Server -Pattern '/wit/workitemtypes\?' -Body @{ value = @(@{ name = 'Bug' }, @{ name = 'Task' }) }
+            Assert-Equal 'Proposed' @(Get-AzDoWorkItemState pbi)[0].category
+            Assert-Throws { Get-AzDoWorkItemState Spike } -Like '*not found*Get-AzDoWorkItemType*'
+            Assert-Equal 2 @(Get-AzDoWorkItemType).Count
+        }
+
+        It 'pages comments to the requested top and posts comment text with the preview API' {
+            Reset-Test
+            Add-Route $Server -Pattern '/workItems/9/comments\?.*continuationToken=next' -Body @{ comments = @(@{ id = 3 }, @{ id = 4 }) }
+            Add-Route $Server -Pattern '/workItems/9/comments\?' -Times 1 -Body @{ comments = @(@{ id = 1 }, @{ id = 2 }); continuationToken = 'next' }
+            Add-Route $Server -Method POST -Pattern '/workItems/9/comments\?' -Body @{ id = 5; text = 'new' }
+            Assert-Equal '1,2,3' ((Get-AzDoWorkItemComment -Id 9 -Top 3 | ForEach-Object id) -join ',')
+            $requests = @(Get-Requests $Server)
+            Assert-True ($requests[0].PathAndQuery.Contains('api-version=7.1-preview.4'))
+            Assert-True ($requests[1].PathAndQuery.Contains('$top=1'))
+            Assert-Equal 5 (Add-AzDoWorkItemComment -Id 9 -Message new).id
+            Assert-Equal 'new' (Get-RequestJson (Get-Requests $Server -Method POST)[0]).text
+            Assert-Throws { Get-AzDoWorkItemComment -Id 9 -Top 0 } -Like '*Top*'
+        }
+
+        It 'runs flat saved queries by escaped path and refuses folders or relational queries' {
+            Reset-Test
+            Add-Route $Server -Pattern '/queries/Shared Queries/Active Bugs\?' -Body @{ queryType = 'flat'; wiql = 'SELECT [System.Id] FROM WorkItems' }
+            Add-Route $Server -Pattern '/queries/tree\?' -Body @{ queryType = 'tree'; wiql = 'not flat' }
+            Add-Route $Server -Pattern '/queries/folder\?' -Body @{ isFolder = $true }
+            Add-Route $Server -Method POST -Pattern '/wit/wiql\?' -Body @{ workItems = @(@{ id = 7 }) }
+            Add-BoardsTestItem -Id 7 -Fields @{ 'System.Title' = 'Found' }
+            Assert-Equal 'Found' @(Invoke-AzDoWorkItemQuery -Saved 'Shared Queries/Active Bugs')[0].Title
+            Assert-True ((Get-Requests $Server)[0].RawUrl.Contains('Shared%20Queries/Active%20Bugs'))
+            Assert-Equal 'SELECT [System.Id] FROM WorkItems' (Get-RequestJson (Get-Requests $Server -Method POST)[0]).query
+            Assert-Throws { Invoke-AzDoWorkItemQuery -Saved tree } -Like '*only flat*'
+            Assert-Throws { Invoke-AzDoWorkItemQuery -Saved folder } -Like '*query folder*'
+            Assert-Throws { Invoke-AzDoWorkItemQuery -Saved x -Wiql y } -Like '*cannot be used*'
+            Assert-Throws { Invoke-AzDoWorkItemQuery } -Like '*Provide -Wiql or -Saved*'
+        }
+
+        It 'lists the saved query tree parents first with paths and nesting depth' {
+            Reset-Test
+            Add-Route $Server -Pattern '/wit/queries\?' -Body @{ value = @(@{
+                name = 'Shared'; isFolder = $true; children = @(@{ id = 'q1'; name = 'Bugs'; path = 'Shared/Bugs'; queryType = 'flat' })
+            }) }
+            $tree = @(Get-AzDoSavedQuery -Depth 2)
+            Assert-Equal 'Shared,Bugs' (($tree | ForEach-Object name) -join ',')
+            Assert-Equal 1 $tree[1].depth
+            Assert-Equal 'Shared/Bugs' $tree[1].path
+            Assert-Throws { Get-AzDoSavedQuery -Depth 3 } -Like '*Depth*'
+        }
+    }
+
     It 'supports another assignee and all items while rejecting conflicting filters' {
         Reset-Test
         Add-Route $Server -Method POST -Pattern '/_apis/wit/wiql\?' -Body @{ workItems = @() }
