@@ -236,3 +236,16 @@ function Save-AzDoUniversalPackage {
     }
     [pscustomobject]@{ Feed = $Feed; Name = $Name; Version = $Version; Path = $root; FileCount = $files.Count; Files = @($files | ForEach-Object { $_.Target.Relative }) }
 }
+
+function Publish-AzDoUniversalPackage {
+    <# .SYNOPSIS
+    Equivalent of: azdocli artifacts universal publish (not yet supported).
+    #>
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)] [string] $Feed, [Parameter(Mandatory)] [string] $Name,
+        [Parameter(Mandatory)] [string] $Version, [Parameter(Mandatory)] [string] $Path,
+        [string] $Description, [ValidateSet('organization', 'project')] [string] $Scope = 'organization', [string] $Project
+    )
+    throw 'Universal Package publishing is not yet supported by the PowerShell backend: the upload protocol is unverified. Use azdocli artifacts universal publish on a machine where it is allowed. No upload was attempted.'
+}

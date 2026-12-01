@@ -20,6 +20,27 @@ function Set-ArtifactsDownloadFixture {
 }
 
 Describe 'Universal Package native download' {
+    It 'refuses a dangling destination link instead of following it or reporting generic write failures' {
+        Reset-Test
+        $id = ('B' * 64) + '01'
+        Set-ArtifactsDownloadFixture -Items @(@{ path = '/file'; blob = @{ id = $id; size = 1 } }) -Blobs @{ $id = @{ Bytes = [byte[]]@(1) } }
+        $link = Join-Path $env:AZDO_PWSH_HOME linked
+        $outside = Join-Path $env:AZDO_PWSH_HOME missing-target
+        [void][IO.Directory]::CreateDirectory($outside)
+        $kind = 'SymbolicLink'
+        if ($env:OS -eq 'Windows_NT') { $kind = 'Junction' }
+        New-Item -ItemType $kind -Path $link -Target $outside -ErrorAction Stop | Out-Null
+        [IO.Directory]::Delete($outside)
+        $env:AZDO_PWSH_ALLOW_NONCLOUD = '1'
+        try {
+            Assert-Throws { Save-AzDoUniversalPackage -Feed tools -Name cli -Version 1.2.3 -Path $link } -Like '*symbolic link or junction*'
+            Assert-True (-not (Test-Path -LiteralPath $outside))
+        } finally {
+            Remove-Item Env:\AZDO_PWSH_ALLOW_NONCLOUD -ErrorAction SilentlyContinue
+            [IO.Directory]::Delete($link)
+        }
+    }
+
     It 'decompresses the published MS-XCA repeating-string vector and writes empty files and directories' {
         Reset-Test
         $id = ('B' * 64) + '01'
@@ -97,6 +118,17 @@ Describe 'Universal Package native download' {
             [IO.File]::WriteAllText((Join-Path $dir file), 'original')
             Assert-Throws { Save-AzDoUniversalPackage -Feed tools -Name cli -Version 1.2.3 -Path $dir } -Like '*offset*'
             Assert-Equal 'original' ([IO.File]::ReadAllText((Join-Path $dir file)))
+        } finally { Remove-Item Env:\AZDO_PWSH_ALLOW_NONCLOUD -ErrorAction SilentlyContinue }
+    }
+}
+
+Describe 'Universal Package publish protocol gate' {
+    It 'fails explicitly before requests or helper downloads rather than claiming publish support' {
+        Reset-Test
+        $env:AZDO_PWSH_ALLOW_NONCLOUD = '1'
+        try {
+            Assert-Throws { Publish-AzDoUniversalPackage -Feed tools -Name cli -Version 1.2.4 -Path $env:AZDO_PWSH_HOME } -Like '*not yet supported*azdocli artifacts universal publish*'
+            Assert-Equal 0 @(Get-Requests $Server).Count
         } finally { Remove-Item Env:\AZDO_PWSH_ALLOW_NONCLOUD -ErrorAction SilentlyContinue }
     }
 }
