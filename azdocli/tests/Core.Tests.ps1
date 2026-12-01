@@ -96,6 +96,18 @@ Describe 'Transport' {
         Assert-True ($raw -match 'name=a%20b%26c') $raw
     }
 
+    It 'keeps skip-paged reads on the selected source connection' {
+        Reset-Test
+        Add-Route $Server -Pattern '^/source/_apis/connectionData' -Body @{ authenticatedUser = @{ id = 'source'; providerDisplayName = 'Source' } }
+        Connect-AzDo -Organization "$($Server.BaseUrl)/source" -Pat (ConvertTo-SecureString 'source-pat' -AsPlainText -Force) -Profile source | Out-Null
+        Add-Route $Server -Pattern '^/source/_apis/items' -Body @{ value = @(@{ id = 8 }) }
+        $items = @(Invoke-AzDoSkipPagedRequest -Path '_apis/items' -Session (Get-AzDoContext -Profile source).Session)
+        Assert-Equal 8 $items[0].id
+        $request = (Get-Requests $Server -Pattern '^/source/_apis/items')[0]
+        Assert-Equal ('Basic ' + [Convert]::ToBase64String([Text.Encoding]::ASCII.GetBytes(':source-pat'))) $request.Headers['Authorization']
+        Assert-Equal "$($Server.BaseUrl)/org" (Get-AzDoContext).Organization
+    }
+
     It 'drops credentials when redirected to another host' {
         Reset-Test
         $other = Start-FixtureServer

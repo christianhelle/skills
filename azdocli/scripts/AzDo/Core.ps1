@@ -472,7 +472,8 @@ function Invoke-AzDoSkipPagedRequest {
         [System.Collections.IDictionary] $Query,
         [string] $ApiVersion = '7.1',
         [int] $Top = 0,
-        [int] $PageSize = 100
+        [int] $PageSize = 100,
+        $Session
     )
     $q = @{}
     if ($Query) { foreach ($k in $Query.Keys) { $q[$k] = $Query[$k] } }
@@ -483,7 +484,7 @@ function Invoke-AzDoSkipPagedRequest {
         if ($Top -gt 0) { $size = [Math]::Min($PageSize, $Top - $count) }
         $q['$top'] = $size
         $q['$skip'] = $skip
-        $data = Invoke-AzDoRequest -Path $Path -Service $Service -Query $q -ApiVersion $ApiVersion
+        $data = Invoke-AzDoRequest -Path $Path -Service $Service -Query $q -ApiVersion $ApiVersion -Session $Session
         $items = @()
         if ($null -ne $data -and $data.PSObject.Properties['value']) { $items = @($data.value) }
         foreach ($item in $items) { $count++; $item }
