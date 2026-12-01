@@ -1,11 +1,19 @@
 # PowerShell fallback parity contract
 
-**Status: inventory only. The PowerShell fallback is not implemented.**
+**Status: partial implementation; full fallback parity is not delivered.**
 
-This inventory defines the compatibility target; it is not evidence that an
-operation works. Do not select or advertise a PowerShell backend based on this
-document. Continue using the existing application instructions until the
-fallback is delivered.
+This inventory defines the compatibility target, not proof that every operation
+works. The connection/transport module and offline fixture harness are committed.
+Domain implementation and verification are still in progress. Do not advertise
+full parity or select an unimplemented operation.
+
+Connection evidence: `scripts/AzDo/Core.ps1` and `tests/Core.Tests.ps1` cover PAT
+sign-in, named profiles, protected Windows persistence, default projects,
+credential isolation, empty binary uploads, response content headers and
+connection-aware paging. All 17 core scenarios pass locally on PowerShell 7.7.0
+and Windows PowerShell 5.1. Live-service and macOS/Linux runs are **not run**.
+Universal Package publishing remains blocked by the protocol feasibility gate
+below.
 
 ## Baseline
 
@@ -25,10 +33,11 @@ validation rules, and limitations in its linked reference section. The
 behavior column highlights risks; it does not narrow that option contract.
 Grouped reference tables are expanded into individual operations here.
 
-All rows currently have implementation, example, and behavioral-test evidence
-**pending**, and live-service verification **not run**. Replace those statuses
-with actual file/entry-point/test references as vertical slices are completed.
-A successful documentation inventory check is not behavioral parity.
+Unless evidence is explicitly recorded, rows have implementation, example and
+behavioral-test evidence **pending**, and live-service verification **not run**.
+Replace those statuses with actual file/entry-point/test references as vertical
+slices are completed. A successful documentation inventory check is not
+behavioral parity.
 
 ## Cross-cutting behavior
 
