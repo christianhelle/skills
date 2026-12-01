@@ -352,3 +352,60 @@ function Set-AzDoTeamBacklogIteration {
     param([Parameter(Mandatory)] [string] $Team, [string] $Id, [string] $Path, [string] $Project)
     Invoke-PlanningTeamIterationInternal -Action set-backlog @PSBoundParameters
 }
+
+function ConvertFrom-PlanningApiDateInternal {
+    param($Value)
+    if ($null -eq $Value -or [string]$Value -eq '') { return $null }
+    if ($Value -is [datetime] -or $Value -is [datetimeoffset]) { return $Value.Date }
+    [datetimeoffset]::Parse([string]$Value, [Globalization.CultureInfo]::InvariantCulture).Date
+}
+
+function ConvertTo-PlanningIterationInternal {
+    param($Iteration)
+    $start = ConvertFrom-PlanningApiDateInternal $Iteration.attributes.startDate
+    $finish = ConvertFrom-PlanningApiDateInternal $Iteration.attributes.finishDate
+    [pscustomobject]@{
+        name = $Iteration.name; path = $Iteration.path
+        startDate = $(if ($null -ne $start) { $start.ToString('yyyy-MM-dd', [Globalization.CultureInfo]::InvariantCulture) })
+        finishDate = $(if ($null -ne $finish) { $finish.ToString('yyyy-MM-dd', [Globalization.CultureInfo]::InvariantCulture) })
+    }
+}
+
+function Get-AzDoSprint {
+    <# .SYNOPSIS
+    Equivalent of: azdocli boards sprint show
+    #>
+    [CmdletBinding()]
+    param([string] $Team, [string] $Project)
+    $proj = Resolve-AzDoProject $Project
+    $current = Get-BoardsCurrentIterationInternal $proj $Team
+    $items = @(Get-PlanningIterationItemsInternal $proj $current.Team $current.Iteration.id | ForEach-Object { ConvertTo-BoardsWorkItemInternal $_ })
+    $order = @('New', 'Proposed', 'To Do', 'Approved', 'Active', 'Committed', 'In Progress', 'Doing', 'Resolved', 'Done', 'Closed', 'Completed', 'Inactive', 'Removed')
+    $indexed = for ($index = 0; $index -lt $items.Count; $index++) {
+        $item = $items[$index]
+        if (-not $item.State) { $item.State = 'Unknown' }
+        $rank = 0
+        while ($rank -lt $order.Count -and $order[$rank] -ne $item.State) { $rank++ }
+        if ($rank -eq $order.Count) { $rank = 99 }
+        [pscustomobject]@{ Rank = $rank; State = $item.State; Index = $index; Item = $item }
+    }
+    $sorted = @($indexed | Where-Object { $_ } | Sort-Object Rank, State, Index | ForEach-Object Item)
+    $states = New-Object System.Collections.Generic.List[object]
+    $total = [pscustomobject]@{ state = 'Total'; items = 0; effort = 0.0; remainingWork = 0.0 }
+    foreach ($item in $sorted) {
+        $summary = @($states | Where-Object { $_.state -eq $item.State } | Select-Object -First 1)
+        if (-not $summary.Count) {
+            $summary = @([pscustomobject]@{ state = $item.State; items = 0; effort = 0.0; remainingWork = 0.0 })
+            $states.Add($summary[0])
+        }
+        foreach ($target in @($summary[0], $total)) {
+            $target.items++
+            $target.effort = [Math]::Round($target.effort + [double]$item.Effort, 2)
+            $target.remainingWork = [Math]::Round($target.remainingWork + [double]$item.RemainingWork, 2)
+        }
+    }
+    [pscustomobject]@{
+        team = $current.Team; iteration = ConvertTo-PlanningIterationInternal $current.Iteration
+        states = $states.ToArray(); total = $total; workItems = $sorted
+    }
+}

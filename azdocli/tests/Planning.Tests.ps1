@@ -1,3 +1,33 @@
+function Set-PlanningSprintFixture {
+    param([object[]] $Items = @(), [string] $Start = '2099-03-02T00:00:00Z', [string] $Finish = '2099-03-13T00:00:00Z')
+    Add-Route $Server -Pattern '/_apis/projects/proj\?' -Body @{ defaultTeam = @{ name = 'proj Team' } }
+    Add-Route $Server -Pattern '/proj Team/_apis/work/teamsettings/iterations\?' -Body @{ value = @(
+        @{ id = 'it-1'; name = 'Sprint 9'; path = 'proj\Sprint 9'; attributes = @{ startDate = $Start; finishDate = $Finish } }
+    ) }
+    Add-Route $Server -Pattern '/iterations/it-1/workitems\?' -Body @{ workItemRelations = @($Items | ForEach-Object { @{ target = @{ id = $_.id } } }) }
+    Add-Route $Server -Pattern '/wit/workitems\?ids=' -Body @{ value = $Items }
+}
+
+Describe 'Sprint summaries' {
+    It 'orders states and totals effort and remaining work without dropping unrecognized states' {
+        Reset-Test
+        Set-PlanningSprintFixture -Items @(
+            @{ id = 1; fields = @{ 'System.State' = 'Done'; 'Microsoft.VSTS.Scheduling.Effort' = 3 } },
+            @{ id = 2; fields = @{ 'System.State' = 'Blocked'; 'Microsoft.VSTS.Scheduling.RemainingWork' = 1 } },
+            @{ id = 3; fields = @{ 'System.State' = 'Active'; 'Microsoft.VSTS.Scheduling.RemainingWork' = 2.5; 'Microsoft.VSTS.Scheduling.StoryPoints' = 5 } },
+            @{ id = 4; fields = @{ 'System.State' = 'Active'; 'Microsoft.VSTS.Scheduling.RemainingWork' = 1 } },
+            @{ id = 5; fields = @{} }
+        )
+        $sprint = Get-AzDoSprint
+        Assert-Equal 'proj Team|Sprint 9|2099-03-02|2099-03-13' (@($sprint.team, $sprint.iteration.name, $sprint.iteration.startDate, $sprint.iteration.finishDate) -join '|')
+        Assert-Equal '3,4,1,2,5' (($sprint.workItems | ForEach-Object id) -join ',')
+        Assert-Equal 'Active:2:5:3.5|Done:1:3:0|Blocked:1:0:1|Unknown:1:0:0' (($sprint.states | ForEach-Object { "$($_.state):$($_.items):$($_.effort):$($_.remainingWork)" }) -join '|')
+        Assert-Equal '5:8:4.5' ("$($sprint.total.items):$($sprint.total.effort):$($sprint.total.remainingWork)")
+        Add-Route $Server -Pattern '/Web/_apis/work/teamsettings/iterations\?' -Body @{ value = @() }
+        Assert-Throws { Get-AzDoSprint -Team Web } -Like "*Team 'Web' has no current iteration*"
+    }
+}
+
 Describe 'Project area and iteration paths' {
     It 'normalizes absolute and logical paths without confusing an area named Area with the root' {
         Reset-Test
