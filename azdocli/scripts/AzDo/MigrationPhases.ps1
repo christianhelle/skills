@@ -89,3 +89,43 @@ function Invoke-MigrationIterationsPhaseInternal {
     param($Context, $Summary)
     Invoke-MigrationClassificationPhaseInternal $Context $Summary iterations
 }
+
+function Get-MigrationTeamsInternal {
+    param($Connection)
+    Invoke-AzDoSkipPagedRequest -Path ('_apis/projects/' + (ConvertTo-AzDoSegment $Connection.Project) + '/teams') -Session $Connection.Session
+}
+
+function Invoke-MigrationTeamsCreatePhaseInternal {
+    param($Context, $Summary)
+    $teams = @(Get-MigrationTeamsInternal $Context.Source)
+    $existing = @{}
+    if ($Context.TargetProject) {
+        foreach ($team in @(Get-MigrationTeamsInternal $Context.Target)) { $existing[$team.name] = $team }
+    }
+    $items = @(foreach ($team in $teams) {
+        if (-not $team.id -or -not $team.name) { throw 'The source returned a team without its ID or name' }
+        $target = $existing[$team.name]
+        if ($target) {
+            $Context.State.pending_creations.Remove('teams_create:' + $team.id)
+        }
+        @{ Key = $team.id; Data = @{ Team = $team; Existing = $target } }
+    })
+    Invoke-MigrationItemsInternal $Context $Summary $items 'Invoke-MigrationTeamCreateItemInternal'
+}
+
+function Invoke-MigrationTeamCreateItemInternal {
+    param($Context, $Data, $Tracker)
+    $team = $Data.Team
+    $target = $Data.Existing
+    if (-not $target -and $Context.DryRun) {
+        Add-MigrationMapInternal $Tracker teams $team.id ('planned:' + $team.id)
+        return
+    }
+    if (-not $target) {
+        $target = Invoke-MigrationWriteInternal $Context $Tracker @{
+            Method = 'POST'; Path = '_apis/projects/' + (ConvertTo-AzDoSegment $Context.Target.Project) + '/teams'
+            Body = @{ name = $team.name; description = $team.description }
+        }
+    }
+    Add-MigrationMapInternal $Tracker teams $team.id $target.id
+}

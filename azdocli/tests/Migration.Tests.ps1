@@ -19,6 +19,35 @@ function Invoke-MigrationFixture {
     Invoke-AzDoMigrateProject -SourceProfile src -TargetProfile dst -Source Old -Target New -WarningAction SilentlyContinue @Options
 }
 
+Describe 'Migration teams' {
+    It 'reuses matching teams and creates only missing teams without migrating membership' {
+        $out = Initialize-MigrationFixture
+        Add-Route $Server -Pattern '^/src/_apis/projects/Old/teams\?' -Body @{ value = @(
+            @{ id = 's-web'; name = 'Web'; description = 'Web team' }, @{ id = 's-api'; name = 'API'; description = 'API team' }
+        ) }
+        Add-Route $Server -Pattern '^/dst/_apis/projects/New/teams\?' -Body @{ value = @(@{ id = 't-web'; name = 'WEB' }) }
+        Add-Route $Server -Method POST -Pattern '^/dst/_apis/projects/New/teams\?' -Body @{ id = 't-api'; name = 'API' }
+        $result = Invoke-MigrationFixture @{ Phases = 'teams_create'; OutputDir = $out; Yes = $true }
+        $requests = @(Get-Requests $Server -Method POST)
+        Assert-Equal 1 $requests.Count
+        Assert-Equal 'API team' (Get-RequestJson $requests[0]).description
+        $state = ConvertFrom-Json ([IO.File]::ReadAllText($result.StatePath))
+        Assert-Equal 't-web' $state.id_maps.teams.'s-web'
+        Assert-Equal 't-api' $state.id_maps.teams.'s-api'
+        Assert-Equal 0 @(Get-Requests $Server -Pattern '/members').Count
+    }
+
+    It 'records planned team mappings in dry runs without pretending they are real target IDs' {
+        $out = Initialize-MigrationFixture
+        Add-Route $Server -Pattern '^/src/_apis/projects/Old/teams\?' -Body @{ value = @(@{ id = 's-web'; name = 'Web' }) }
+        Add-Route $Server -Pattern '^/dst/_apis/projects/New/teams\?' -Body @{ value = @() }
+        $result = Invoke-MigrationFixture @{ Phases = 'teams_create'; OutputDir = $out; DryRun = $true }
+        $state = ConvertFrom-Json ([IO.File]::ReadAllText($result.StatePath))
+        Assert-Equal 'planned:s-web' $state.id_maps.teams.'s-web'
+        Assert-Equal 0 @(Get-Requests $Server | Where-Object Method -ne GET).Count
+    }
+}
+
 Describe 'Migration classification paths' {
     It 'reuses existing parents preserves literal Area names and maps iteration dates and identifiers' {
         $out = Initialize-MigrationFixture

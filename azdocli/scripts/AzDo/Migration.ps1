@@ -6,10 +6,12 @@ $script:MigrationPhaseOrder = @(
 $script:MigrationPhaseHandlers = @{
     process = 'Invoke-MigrationProcessPhaseInternal'; project = 'Invoke-MigrationProjectPhaseInternal'
     areas = 'Invoke-MigrationAreasPhaseInternal'; iterations = 'Invoke-MigrationIterationsPhaseInternal'
+    teams_create = 'Invoke-MigrationTeamsCreatePhaseInternal'
 }
 $script:MigrationFidelity = @{
     process = 'upstream export placeholder; process customizations are not imported'; project = 'recreated; compatible target process required'
     areas = 'recreated; existing paths reused'; iterations = 'recreated; existing paths reused without changing their dates'
+    teams_create = 'recreated; team memberships and permissions are not migrated'
 }
 
 function Get-MigrationNowInternal {
