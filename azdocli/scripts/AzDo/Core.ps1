@@ -331,7 +331,8 @@ function Invoke-AzDoRequest {
 
     $client = Get-AzDoHttpClient
     $uri = [uri]$target
-    $authority = $uri.GetLeftPart([UriPartial]::Authority)
+    $serviceUri = [uri](Get-AzDoServiceUrl -Organization $Session.Organization -Service $Service)
+    $authority = $serviceUri.GetLeftPart([UriPartial]::Authority)
     $patText = ConvertFrom-AzDoSecureString $Session.Pat
     $auth = 'Basic ' + [Convert]::ToBase64String([Text.Encoding]::ASCII.GetBytes(':' + $patText))
     $patText = $null
@@ -347,7 +348,7 @@ function Invoke-AzDoRequest {
         [void]$request.Headers.TryAddWithoutValidation('User-Agent', 'azdocli-skill-powershell')
         if ($Headers) { foreach ($hk in $Headers.Keys) { [void]$request.Headers.TryAddWithoutValidation($hk, [string]$Headers[$hk]) } }
         if ($currentMethod -ne 'GET' -and $currentMethod -ne 'DELETE' -or $null -ne $Body -or $RawBody) {
-            if ($RawBody) {
+            if ($null -ne $RawBody) {
                 $content = New-Object System.Net.Http.ByteArrayContent(, $RawBody)
                 $ct = 'application/octet-stream'
                 if ($ContentType) { $ct = $ContentType }

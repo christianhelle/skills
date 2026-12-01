@@ -109,6 +109,26 @@ Describe 'Transport' {
         } finally { Stop-FixtureServer $other }
     }
 
+    It 'does not send credentials to an absolute download URL on another host' {
+        Reset-Test
+        $other = Start-FixtureServer
+        try {
+            Add-Route $other -Pattern '^/blob' -Bytes ([byte[]](4, 5))
+            $bytes = Invoke-AzDoRequest -Url "$($other.BaseUrl)/blob" -AsBytes
+            Assert-Equal 2 $bytes.Length
+            Assert-True (-not (Get-Requests $other -Pattern 'blob')[0].Headers.ContainsKey('Authorization'))
+        } finally { Stop-FixtureServer $other }
+    }
+
+    It 'sends empty binary uploads with their content type instead of omitting content' {
+        Reset-Test
+        Add-Route $Server -Method POST -Pattern 'attachments' -Body @{ id = 'empty' }
+        Invoke-AzDoRequest -Method POST -Path 'proj/_apis/attachments' -RawBody ([byte[]]@()) -ContentType 'application/octet-stream' | Out-Null
+        $request = (Get-Requests $Server -Method POST -Pattern 'attachments')[0]
+        Assert-True ($request.Headers['Content-Type'] -like 'application/octet-stream*')
+        Assert-Equal 0 $request.BodyBytes.Length
+    }
+
     It 'resolves @me, identity IDs and emails' {
         Reset-Test
         Add-Route $Server -Pattern '^/org/_apis/identities\?.*filterValue=alice@example.com' -Body @{ value = @(@{ id = 'aaaa'; providerDisplayName = 'Alice' }) }
