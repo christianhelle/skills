@@ -1,6 +1,6 @@
 # PowerShell backend
 
-The PowerShell backend is a pure PowerShell module that ships with this skill in `scripts/AzDo`, intended for enterprise-managed machines where azdocli cannot run. **Implementation is partial:** connection, projects/teams/processes, users and wiki are available. Repository/PR, boards/planning, pipelines/releases, package and migration workflows are not implemented yet. Use it only when [SKILL.md](SKILL.md#choosing-a-backend) says to, and do not substitute a missing function with a guessed REST call.
+The PowerShell backend is a pure PowerShell module that ships with this skill in `scripts/AzDo`, intended for enterprise-managed machines where azdocli cannot run. **Implementation is partial:** connection, repositories/PRs, projects/teams/processes, users and wiki are available. Boards/planning, pipelines/releases, package and migration workflows are not implemented yet. Use it only when [SKILL.md](SKILL.md#choosing-a-backend) says to, and do not substitute a missing function with a guessed REST call.
 
 It needs:
 
@@ -63,7 +63,8 @@ The implemented domains have command maps and examples. Pending domains must con
 
 | Area | Page |
 |------|------|
-| Repositories and pull requests | Not implemented |
+| Repositories | [references/powershell/repos.md](references/powershell/repos.md) |
+| Pull requests | [references/powershell/pull-requests.md](references/powershell/pull-requests.md) |
 | Work items and planning | Not implemented |
 | Pipelines and classic releases | Not implemented |
 | Azure Artifacts | Not implemented; publishing also has an unresolved protocol gate |

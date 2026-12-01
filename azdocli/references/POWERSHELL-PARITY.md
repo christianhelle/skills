@@ -13,11 +13,12 @@ full parity or select an unimplemented operation.
 | Projects, teams, members and processes | `scripts/AzDo/Projects.ps1` | [Projects](powershell/projects.md) | `tests/Projects.Tests.ps1` (10 scenarios) |
 | User entitlements | `scripts/AzDo/Users.ps1` | [Users](powershell/users.md) | `tests/Users.Tests.ps1` (9 scenarios) |
 | Wiki | `scripts/AzDo/Wiki.ps1` | [Wiki](powershell/wiki.md) | `tests/Wiki.Tests.ps1` (8 scenarios) |
+| Repositories and Git clone | `scripts/AzDo/Repos.ps1` | [Repositories](powershell/repos.md) | `tests/Repos.Tests.ps1` (13 scenarios) |
+| Pull requests, review and linked work items | `scripts/AzDo/PullRequests.ps1` | [Pull requests](powershell/pull-requests.md) | `tests/PullRequests.Tests.ps1` (17 scenarios) |
 
-All 44 available scenarios pass locally on both Windows runtimes. This records
+All 74 available scenarios pass locally on both Windows runtimes. This records
 implemented behavior, not exhaustive option coverage or live interoperability.
-Repositories/PRs, boards/planning, delivery, packages and migration remain
-unimplemented.
+Boards/planning, delivery, packages and migration remain unimplemented.
 
 Connection evidence: `scripts/AzDo/Core.ps1` and `tests/Core.Tests.ps1` cover PAT
 sign-in, named profiles, protected Windows persistence, default projects,

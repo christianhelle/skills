@@ -12,7 +12,7 @@ CLI tool for Azure DevOps: <https://github.com/christianhelle/azdocli>
 This skill has an application backend and a bundled PowerShell fallback:
 
 1. **azdocli** (preferred). Use it whenever it runs: `azdocli --version` succeeds.
-2. **PowerShell** (partial fallback). A pure PowerShell module that ships with this skill in `scripts/AzDo`. It is meant for enterprise-managed machines where installing or running azdocli is not allowed. It needs Windows PowerShell 5.1 or PowerShell 7+. Currently implemented: connection/configuration, projects/teams/processes, user entitlements and wiki. Other domains remain unavailable. Read [POWERSHELL.md](POWERSHELL.md) before using it.
+2. **PowerShell** (partial fallback). A pure PowerShell module that ships with this skill in `scripts/AzDo`. It is meant for enterprise-managed machines where installing or running azdocli is not allowed. It needs Windows PowerShell 5.1 or PowerShell 7+, plus existing Git for cloning. Currently implemented: connection/configuration, repositories/PRs, projects/teams/processes, user entitlements and wiki. Other domains remain unavailable. Read [POWERSHELL.md](POWERSHELL.md) before using it.
 
 Pick the backend once, at the start of the task:
 
