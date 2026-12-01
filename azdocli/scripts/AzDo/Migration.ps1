@@ -17,6 +17,7 @@ $script:MigrationPhaseHandlers = @{
     wi_attachments = 'Invoke-MigrationWorkItemAttachmentsPhaseInternal'
     repos = 'Invoke-MigrationReposPhaseInternal'
     wikis = 'Invoke-MigrationWikisPhaseInternal'
+    prs = 'Invoke-MigrationPullRequestsPhaseInternal'
 }
 $script:MigrationFidelity = @{
     process = 'upstream export placeholder; process customizations are not imported'; project = 'recreated; compatible target process required'
@@ -32,12 +33,14 @@ $script:MigrationFidelity = @{
     wi_attachments = 'streamed and chunked; supported inline references remapped; HTML responses refused'
     repos = 'all Git refs copied to empty targets without deletion; Git LFS objects are not migrated'
     wikis = 'project wiki Git refs copied to an empty target; code wikis are not migrated'
+    prs = 'active pull requests recreated; closed pull requests and commits exported'
 }
 $script:MigrationDependencies = @{
     teams_configure = @{ Phase = 'teams_create'; Map = 'teams' }
     wi_links = @{ Phase = 'work_items'; Map = 'work_items' }
     wi_comments = @{ Phase = 'work_items'; Map = 'work_items' }
     wi_attachments = @{ Phase = 'work_items'; Map = 'work_items' }
+    prs = @{ Phase = 'repos'; Map = 'repos' }
 }
 
 function Get-MigrationNowInternal {

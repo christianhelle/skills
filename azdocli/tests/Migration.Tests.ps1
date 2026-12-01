@@ -19,6 +19,34 @@ function Invoke-MigrationFixture {
     Invoke-AzDoMigrateProject -SourceProfile src -TargetProfile dst -Source Old -Target New -WarningAction SilentlyContinue @Options
 }
 
+function Initialize-MigrationMappedRepositoryFixture {
+    $out = Initialize-MigrationFixture
+    $directory = Join-Path $env:AZDO_PWSH_HOME ('git-pair-' + [guid]::NewGuid().ToString('N'))
+    [void](New-Item -ItemType Directory -Path $directory)
+    $source = Join-Path $directory 'src.git'
+    $target = Join-Path $directory 'dst.git'
+    $config = Join-Path $directory 'config'
+    $names = @('GIT_CONFIG_GLOBAL','GIT_CONFIG_NOSYSTEM','GIT_ALLOW_PROTOCOL','GIT_CONFIG_COUNT')
+    $saved = @{}
+    foreach ($name in $names) { $saved[$name] = [Environment]::GetEnvironmentVariable($name, 'Process') }
+    try {
+        $env:GIT_CONFIG_GLOBAL = $config
+        $env:GIT_CONFIG_NOSYSTEM = '1'
+        $env:GIT_ALLOW_PROTOCOL = 'file'
+        $env:GIT_CONFIG_COUNT = '0'
+        & git init -q --bare $source
+        & git init -q --bare $target
+        & git config --file $config ("url.$(([uri]$source).AbsoluteUri).insteadOf") "$($Server.BaseUrl)/src/Old/_git/Web"
+        & git config --file $config ("url.$(([uri]$target).AbsoluteUri).insteadOf") "$($Server.BaseUrl)/dst/New/_git/Web"
+        Add-Route $Server -Pattern '^/src/Old/_apis/git/repositories\?' -Body @{ value = @(@{ id = 's-repo'; name = 'Web' }) }
+        Add-Route $Server -Pattern '^/dst/New/_apis/git/repositories\?' -Body @{ value = @(@{ id = 't-repo'; name = 'Web' }) }
+        Invoke-MigrationFixture @{ Phases = 'repos'; OutputDir = $out; Yes = $true } | Out-Null
+    } finally {
+        foreach ($name in $names) { [Environment]::SetEnvironmentVariable($name, $saved[$name], 'Process') }
+    }
+    $out
+}
+
 Describe 'Migration repositories' {
     It 'copies every Git ref to an empty target using only isolated local repositories' {
         $out = Initialize-MigrationFixture
@@ -158,6 +186,61 @@ Describe 'Migration project wiki' {
         } finally {
             foreach ($name in $names) { [Environment]::SetEnvironmentVariable($name, $saved[$name], 'Process') }
         }
+    }
+}
+
+Describe 'Migration pull requests' {
+    It 'recreates active pull requests and archives closed requests with commits' {
+        $out = Initialize-MigrationMappedRepositoryFixture
+        Add-Route $Server -Pattern '^/src/Old/_apis/git/repositories/s-repo/pullrequests\?' -Body @{ value = @(
+            @{ pullRequestId = 42; status = 'active'; title = 'Improve login'; description = 'Details'
+               sourceRefName = 'refs/heads/feature'; targetRefName = 'refs/heads/main'; isDraft = $true
+               createdBy = @{ displayName = 'Alex' }; creationDate = '2024-01-02T03:04:05Z' },
+            @{ pullRequestId = 43; status = 'completed'; title = 'Earlier change' }
+        ) }
+        Add-Route $Server -Pattern '^/src/Old/_apis/git/repositories/s-repo/pullrequests/43/commits\?' -Body @{ value = @(@{ commitId = 'abc123'; comment = 'earlier' }) }
+        Add-Route $Server -Pattern '^/dst/New/_apis/git/repositories/t-repo/refs\?' -Body @{ value = @(
+            @{ name = 'refs/heads/feature' }, @{ name = 'refs/heads/main' }
+        ) }
+        Add-Route $Server -Method POST -Pattern '^/dst/New/_apis/git/repositories/t-repo/pullrequests\?' -Body @{ pullRequestId = 242 }
+        $result = Invoke-MigrationFixture @{ Phases = 'prs'; OutputDir = $out; Resume = $true; Yes = $true }
+        $writes = @(Get-Requests $Server -Method POST -Pattern '/pullrequests\?')
+        Assert-Equal 1 $writes.Count
+        $body = Get-RequestJson $writes[0]
+        Assert-Equal 'Improve login' $body.title
+        Assert-Equal 'refs/heads/feature' $body.sourceRefName
+        Assert-Equal 'refs/heads/main' $body.targetRefName
+        Assert-True $body.isDraft
+        Assert-True ($body.description -like '*Details*Alex*2024-01-02*')
+        $archive = ConvertFrom-Json ([IO.File]::ReadAllText((Join-Path $result.OutputDirectory 'prs-closed-archive.json')))
+        Assert-Equal 43 $archive.pull_requests[0].pullRequest.pullRequestId
+        Assert-Equal 'abc123' $archive.pull_requests[0].commitsList[0].commitId
+        $state = ConvertFrom-Json ([IO.File]::ReadAllText($result.StatePath))
+        Assert-Equal '242' $state.id_maps.prs.'s-repo:42'
+    }
+
+    It 'refuses missing target branches and never replays an uncertain creation' {
+        $out = Initialize-MigrationMappedRepositoryFixture
+        Add-Route $Server -Pattern '^/src/Old/_apis/git/repositories/s-repo/pullrequests\?' -Body @{ value = @(
+            @{ pullRequestId = 42; status = 'active'; title = 'One'
+               sourceRefName = 'refs/heads/feature'; targetRefName = 'refs/heads/main' }
+        ) }
+        Add-Route $Server -Pattern '^/dst/New/_apis/git/repositories/t-repo/refs\?' -Body @{ value = @(@{ name = 'refs/heads/feature' }) }
+        Assert-Throws { Invoke-MigrationFixture @{ Phases = 'prs'; OutputDir = $out; Resume = $true; Yes = $true } } -Like '*finished with errors*'
+        Assert-Equal 0 @(Get-Requests $Server -Method POST -Pattern '/pullrequests\?').Count
+        $statePath = Join-Path $out 'Old\report.json'
+        $state = ConvertFrom-Json ([IO.File]::ReadAllText($statePath))
+        Assert-True (@($state.phases | Where-Object name -eq prs)[0].error -like '*branch*does not exist*')
+        Add-Route $Server -Pattern '^/dst/New/_apis/git/repositories/t-repo/refs\?' -Body @{ value = @(
+            @{ name = 'refs/heads/feature' }, @{ name = 'refs/heads/main' }
+        ) }
+        Add-Route $Server -Method POST -Pattern '^/dst/New/_apis/git/repositories/t-repo/pullrequests\?' -Status 500 -Body @{ message = 'unknown outcome' }
+        Assert-Throws { Invoke-MigrationFixture @{ Phases = 'prs'; OutputDir = $out; Resume = $true; Yes = $true } } -Like '*finished with errors*'
+        $state = ConvertFrom-Json ([IO.File]::ReadAllText($statePath))
+        Assert-True ($null -ne $state.pending_creations.PSObject.Properties['prs:s-repo:42'])
+        Add-Route $Server -Method POST -Pattern '^/dst/New/_apis/git/repositories/t-repo/pullrequests\?' -Body @{ pullRequestId = 242 }
+        Assert-Throws { Invoke-MigrationFixture @{ Phases = 'prs'; OutputDir = $out; Resume = $true; Yes = $true } } -Like '*finished with errors*'
+        Assert-Equal 1 @(Get-Requests $Server -Method POST -Pattern '/pullrequests\?').Count
     }
 }
 
