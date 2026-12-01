@@ -19,6 +19,35 @@ function Invoke-MigrationFixture {
     Invoke-AzDoMigrateProject -SourceProfile src -TargetProfile dst -Source Old -Target New -WarningAction SilentlyContinue @Options
 }
 
+Describe 'Migration variable groups' {
+    It 'blanks secrets in exports and writes while binding groups to the target project and resuming safely' {
+        $out = Initialize-MigrationFixture
+        Add-Route $Server -Pattern '^/src/Old/_apis/distributedtask/variablegroups\?' -Body @{ value = @(
+            @{ id = 7; name = 'Shared'; type = 'Vsts'; description = 'Build settings'
+                variables = @{ region = @{ value = 'west'; isReadOnly = $true }; password = @{ isSecret = $true; value = 'NeverCopyThis' } }
+                variableGroupProjectReferences = @(@{ projectReference = @{ id = 'sp1'; name = 'Old' } }) }
+        ) }
+        Add-Route $Server -Method POST -Pattern '^/dst/_apis/distributedtask/variablegroups\?' -Body @{ id = 70 }
+        $result = Invoke-MigrationFixture @{ Phases = 'variable_groups'; OutputDir = $out; Yes = $true }
+        $write = @(Get-Requests $Server -Method POST)[0]
+        Assert-True (-not $write.Body.Contains('NeverCopyThis'))
+        $body = Get-RequestJson $write
+        Assert-Equal '' $body.variables.password.value
+        Assert-True $body.variables.password.isSecret
+        Assert-Equal 'west' $body.variables.region.value
+        Assert-True $body.variables.region.isReadOnly
+        Assert-Equal 'tp1' $body.variableGroupProjectReferences[0].projectReference.id
+        $file = [IO.File]::ReadAllText((Join-Path $result.OutputDirectory 'variable-groups\7.json'))
+        Assert-True (-not $file.Contains('NeverCopyThis'))
+        Assert-Equal '' (ConvertFrom-Json $file).variables.password.value
+        $state = ConvertFrom-Json ([IO.File]::ReadAllText($result.StatePath))
+        Assert-Equal '70' $state.id_maps.variable_groups.'7'
+        Assert-True (@($result.Phases | Where-Object name -eq variable_groups)[0].warnings[0] -like '*secret*password*')
+        Invoke-MigrationFixture @{ Phases = 'variable_groups'; OutputDir = $out; Yes = $true; Resume = $true } | Out-Null
+        Assert-Equal 1 @(Get-Requests $Server -Method POST).Count
+    }
+}
+
 Describe 'Migration service connections' {
     It 'exports connection metadata without authorization parameters and never creates target connections' {
         $out = Initialize-MigrationFixture

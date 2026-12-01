@@ -277,10 +277,10 @@ function Get-AzDoPipelineVariable {
 }
 
 function Protect-PipelinesGroupInternal {
-    param($Group)
+    param($Group, [string] $SecretValue = '<secret>')
     foreach ($property in $Group.variables.PSObject.Properties) {
         if ($property.Value.isSecret) {
-            $property.Value | Add-Member -NotePropertyName value -NotePropertyValue '<secret>' -Force
+            $property.Value | Add-Member -NotePropertyName value -NotePropertyValue $SecretValue -Force
         }
     }
     $Group

@@ -210,6 +210,39 @@ function Invoke-MigrationTeamsConfigurePhaseInternal {
     Invoke-MigrationItemsInternal $Context $Summary $items.ToArray() 'Invoke-MigrationTeamConfigureItemInternal'
 }
 
+function Invoke-MigrationVariableGroupsPhaseInternal {
+    param($Context, $Summary)
+    $path = (ConvertTo-AzDoSegment $Context.Source.Project) + '/_apis/distributedtask/variablegroups'
+    $groups = @(Invoke-AzDoPagedRequest -Path $path -Session $Context.Source.Session)
+    $items = @($groups | ForEach-Object { @{ Key = [string]$_.id; Data = $_ } })
+    Invoke-MigrationItemsInternal $Context $Summary $items 'Invoke-MigrationVariableGroupItemInternal'
+}
+
+function Invoke-MigrationVariableGroupItemInternal {
+    param($Context, $Data, $Tracker)
+    foreach ($variable in $Data.variables.PSObject.Properties) {
+        if ($variable.Value.isSecret) { $Tracker.Warnings += "Blanked secret '$($variable.Name)' in variable group '$($Data.name)'; set it manually on the target" }
+    }
+    $group = Protect-PipelinesGroupInternal $Data -SecretValue ''
+    $name = (ConvertTo-MigrationSafeNameInternal ([string]$Data.id)) + '.json'
+    Write-MigrationJsonInternal (Join-Path (Join-Path $Context.ProjectDir 'variable-groups') $name) $group
+    if ($group.type -ne 'Vsts') {
+        $note = "Variable group '$($group.name)' uses linked provider '$($group.type)'; manual provider reconfiguration is required before recreation"
+        $Tracker.Warnings += $note
+        if (-not $Context.DryRun) { throw $note }
+    }
+    if ($Context.DryRun) { return }
+    $body = @{
+        name = $group.name; description = $group.description; type = $group.type; variables = $group.variables
+        variableGroupProjectReferences = @(@{
+            name = $group.name; description = $group.description
+            projectReference = @{ id = $Context.TargetProject.id; name = $Context.Target.Project }
+        })
+    }
+    $created = Invoke-MigrationWriteInternal $Context $Tracker @{ Method = 'POST'; Path = '_apis/distributedtask/variablegroups'; Body = $body }
+    Add-MigrationMapInternal $Tracker variable_groups ([string]$group.id) ([string]$created.id)
+}
+
 function Invoke-MigrationServiceConnectionsPhaseInternal {
     param($Context, $Summary)
     $path = (ConvertTo-AzDoSegment $Context.Source.Project) + '/_apis/serviceendpoint/endpoints'
