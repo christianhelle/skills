@@ -1,3 +1,106 @@
+function Set-ArtifactsDownloadFixture {
+    param([object[]] $Items, [hashtable] $Blobs, [object[]] $References = @())
+    $script:ArtifactsManifestId = ('A' * 64) + '01'
+    $manifest = ConvertTo-Json -InputObject @{ items = $Items; manifestReferences = $References } -Depth 20 -Compress
+    Add-Route $Server -Pattern '/_apis/ResourceAreas' -Body @{ value = @(
+        @{ name = 'packaging'; locationUrl = "$($Server.BaseUrl)/org/" },
+        @{ name = 'dedup'; locationUrl = "$($Server.BaseUrl)/org/" }
+    ) }
+    Add-Route $Server -Pattern '/_packaging/tools/upack/packages/cli/versions/1.2.3' -Body @{ manifestId = $script:ArtifactsManifestId }
+    $urls = @{}
+    $urls[$script:ArtifactsManifestId] = "$($Server.BaseUrl)/blobs/$script:ArtifactsManifestId"
+    Add-Route $Server -Pattern "/blobs/$script:ArtifactsManifestId" -Bytes ([Text.Encoding]::UTF8.GetBytes($manifest)) -ContentType application/octet-stream
+    foreach ($id in $Blobs.Keys) {
+        $urls[$id] = "$($Server.BaseUrl)/blobs/$id" + '?sig=private-signature'
+        $headers = @{}
+        if ($Blobs[$id].Xpress) { $headers['Content-Encoding'] = 'xpress' }
+        Add-Route $Server -Pattern "/blobs/$id" -Bytes $Blobs[$id].Bytes -Headers $headers -ContentType application/octet-stream
+    }
+    Add-Route $Server -Method POST -Pattern '/_apis/dedup/urls\?allowEdge=true' -Body $urls
+}
+
+Describe 'Universal Package native download' {
+    It 'decompresses the published MS-XCA repeating-string vector and writes empty files and directories' {
+        Reset-Test
+        $id = ('B' * 64) + '01'
+        $empty = ('C' * 64) + '01'
+        Set-ArtifactsDownloadFixture -Items @(
+            @{ path = '/bin/tool.dll'; blob = @{ id = $id; size = 300 } },
+            @{ path = '/empty.txt'; blob = @{ id = $empty; size = 0 } },
+            @{ path = '/empty-dir'; type = 'EmptyDirectory' }
+        ) -Blobs @{
+            $id = @{ Xpress = $true; Bytes = [byte[]]@(255,255,255,31,97,98,99,23,0,15,255,38,1) }
+            $empty = @{ Bytes = [byte[]]@() }
+        }
+        $env:AZDO_PWSH_ALLOW_NONCLOUD = '1'
+        try {
+            $dir = Join-Path $env:AZDO_PWSH_HOME 'download'
+            $result = Save-AzDoUniversalPackage -Feed tools -Name cli -Version 1.2.3 -Path $dir
+            Assert-Equal 2 $result.FileCount
+            Assert-Equal ('abc' * 100) ([IO.File]::ReadAllText((Join-Path $dir 'bin\tool.dll')))
+            Assert-Equal 0 (Get-Item -LiteralPath (Join-Path $dir empty.txt)).Length
+            Assert-True (Test-Path -LiteralPath (Join-Path $dir empty-dir) -PathType Container)
+            foreach ($request in @(Get-Requests $Server -Pattern '/blobs/')) {
+                Assert-True (-not $request.Headers.ContainsKey('Authorization'))
+                Assert-True (-not $request.PathAndQuery.Contains('api-version'))
+            }
+            $resolve = (Get-Requests $Server -Method POST)[0]
+            Assert-True ($resolve.Headers.Authorization -like 'Basic *')
+            Assert-True ($resolve.Body.StartsWith('['))
+        } finally { Remove-Item Env:\AZDO_PWSH_ALLOW_NONCLOUD -ErrorAction SilentlyContinue }
+    }
+
+    It 'reassembles repeated dedup chunks in order and applies filters to relative paths' {
+        Reset-Test
+        $node = ('D' * 64) + '02'
+        $chunk = ('E' * 64) + '01'
+        $bytes = New-Object byte[] 76
+        $bytes[0] = 1
+        for ($entry = 0; $entry -lt 2; $entry++) {
+            for ($i = 0; $i -lt 32; $i++) { $bytes[8 + $entry * 36 + $i] = 238 }
+        }
+        Set-ArtifactsDownloadFixture -Items @(
+            @{ path = '/bin/tool.dll'; blob = @{ id = $node; size = 8 } },
+            @{ path = '/ignored.txt'; blob = @{ id = $chunk; size = 4 } }
+        ) -Blobs @{ $node = @{ Bytes = $bytes }; $chunk = @{ Bytes = [Text.Encoding]::ASCII.GetBytes('data') } }
+        $env:AZDO_PWSH_ALLOW_NONCLOUD = '1'
+        try {
+            $dir = Join-Path $env:AZDO_PWSH_HOME filtered
+            $result = Save-AzDoUniversalPackage -Feed tools -Name cli -Version 1.2.3 -Path $dir -FileFilter '*.dll'
+            Assert-Equal 1 $result.FileCount
+            Assert-Equal 'datadata' ([IO.File]::ReadAllText((Join-Path $dir 'bin\tool.dll')))
+            Assert-True (-not (Test-Path -LiteralPath (Join-Path $dir ignored.txt)))
+            Assert-Throws { Save-AzDoUniversalPackage -Feed tools -Name cli -Version 1.2.3 -Path $dir -FileFilter '*.exe' } -Like '*No files*match*'
+        } finally { Remove-Item Env:\AZDO_PWSH_ALLOW_NONCLOUD -ErrorAction SilentlyContinue }
+    }
+
+    It 'refuses traversal paths before creating the destination' {
+        Reset-Test
+        Set-ArtifactsDownloadFixture -Items @(@{ path = '/../escape'; blob = @{ id = ('E' * 64) + '01'; size = 1 } }) -Blobs @{}
+        $env:AZDO_PWSH_ALLOW_NONCLOUD = '1'
+        try {
+            $dir = Join-Path $env:AZDO_PWSH_HOME unsafe
+            Assert-Throws { Save-AzDoUniversalPackage -Feed tools -Name cli -Version 1.2.3 -Path $dir } -Like '*unsafe path*'
+            Assert-True (-not (Test-Path -LiteralPath $dir))
+        } finally { Remove-Item Env:\AZDO_PWSH_ALLOW_NONCLOUD -ErrorAction SilentlyContinue }
+    }
+
+    It 'rejects malformed compression without replacing an existing file' {
+        Reset-Test
+        $id = ('B' * 64) + '01'
+        Set-ArtifactsDownloadFixture -Items @(@{ path = '/file'; blob = @{ id = $id; size = 300 } }) `
+            -Blobs @{ $id = @{ Xpress = $true; Bytes = [byte[]]@(255,255,255,255,23,0,0) } }
+        $env:AZDO_PWSH_ALLOW_NONCLOUD = '1'
+        try {
+            $dir = Join-Path $env:AZDO_PWSH_HOME corrupt
+            [void][IO.Directory]::CreateDirectory($dir)
+            [IO.File]::WriteAllText((Join-Path $dir file), 'original')
+            Assert-Throws { Save-AzDoUniversalPackage -Feed tools -Name cli -Version 1.2.3 -Path $dir } -Like '*offset*'
+            Assert-Equal 'original' ([IO.File]::ReadAllText((Join-Path $dir file)))
+        } finally { Remove-Item Env:\AZDO_PWSH_ALLOW_NONCLOUD -ErrorAction SilentlyContinue }
+    }
+}
+
 Describe 'Artifacts feed and package browsing' {
     It 'keeps feed scope organization-wide unless a project is requested' {
         Reset-Test
