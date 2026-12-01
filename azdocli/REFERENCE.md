@@ -2,6 +2,8 @@
 
 Complete command catalog for [azdocli](https://github.com/christianhelle/azdocli).
 
+For managed machines where azdocli cannot run, see the [PowerShell backend](POWERSHELL.md) and its [implementation status](references/POWERSHELL-PARITY.md). This catalog remains the application contract, not a claim of fallback parity.
+
 ## Authentication & config
 
 ### `azdocli login`
