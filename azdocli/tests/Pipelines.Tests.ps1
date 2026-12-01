@@ -1,3 +1,61 @@
+Describe 'Pipeline runs and logs' {
+    It 'maps run filters and only follows continuation pages when Top is specified' {
+        Reset-Test
+        Add-Route $Server -Pattern '/build/builds\?.*continuationToken=n2' -Body @{ value = @(@{ id = 3 }, @{ id = 4 }) }
+        Add-Route $Server -Pattern '/build/builds\?' -Times 1 -Headers @{ 'x-ms-continuationtoken' = 'n2' } -Body @{ value = @(@{ id = 1 }, @{ id = 2 }) }
+        $runs = @(Get-AzDoPipelineRun -PipelineIds 42,43 -Branch main -QueryOrder QueueTimeDesc -Reason pullrequest -Result partiallysucceeded -Status inprogress -RequestedFor someone@example.com -Tags nightly,release -Top 3)
+        Assert-Equal '1,2,3' (($runs | ForEach-Object { $_.id }) -join ',')
+        $query = (Get-Requests $Server)[0].PathAndQuery
+        foreach ($part in @('definitions=42,43', 'branchName=refs/heads/main', 'queryOrder=queueTimeDescending', 'reasonFilter=pullRequest',
+            'resultFilter=partiallySucceeded', 'statusFilter=inProgress', 'requestedFor=someone@example.com', 'tagFilters=nightly,release')) {
+            Assert-True ($query.Contains($part)) $query
+        }
+        Clear-Fixture $Server
+        Add-Route $Server -Pattern '/build/builds\?' -Headers @{ 'x-ms-continuationtoken' = 'next' } -Body @{ value = @(@{ id = 1 }) }
+        $warnings = @()
+        Get-AzDoPipelineRun -WarningVariable warnings -WarningAction SilentlyContinue | Out-Null
+        Assert-Equal 1 @(Get-Requests $Server).Count
+        Assert-True (($warnings -join '') -like '*More runs exist*-Top*')
+    }
+
+    It 'shows run details and lists tags and artifact download references' {
+        Reset-Test
+        Add-Route $Server -Pattern '/build/builds/123\?' -Body @{ id = 123; buildNumber = '2026.1'; tags = @('nightly', 'release') }
+        Add-Route $Server -Pattern '/build/builds/123/artifacts\?' -Body @{ value = @(@{ name = 'drop'; resource = @{ type = 'Container'; downloadUrl = 'https://example.invalid/drop.zip' } }) }
+        Assert-Equal '2026.1' (Show-AzDoPipelineRun -Id 123).buildNumber
+        Assert-Equal 'nightly,release' (@(Get-AzDoPipelineRunTag -RunId 123) -join ',')
+        $artifact = @(Get-AzDoPipelineRunArtifact -RunId 123)[0]
+        Assert-Equal 'drop' $artifact.Name
+        Assert-Equal 'Container' $artifact.Type
+        Assert-Equal 'https://example.invalid/drop.zip' $artifact.DownloadUrl
+    }
+
+    It 'discovers the owning pipeline then reads signed log content without sending credentials' {
+        Reset-Test
+        Add-Route $Server -Pattern '/build/builds/123\?' -Body @{ definition = @{ id = 42 } }
+        Add-Route $Server -Pattern '/pipelines/42/runs/123/logs\?' -Body @{ logs = @(@{ id = 7; lineCount = 2 }) }
+        Add-Route $Server -Pattern '/pipelines/42/runs/123/logs/7\?' -Body @{ signedContent = @{ url = "$($Server.BaseUrl)/signed/log?sig=abc" } }
+        Add-Route $Server -Pattern '^/signed/log' -ContentType 'text/plain' -Body "first`nsecond"
+        Assert-Equal 2 @(Get-AzDoPipelineRunLog -RunId 123)[0].lineCount
+        Assert-Equal "first`nsecond" (Get-AzDoPipelineRunLog -RunId 123 -LogId 7)
+        $request = (Get-Requests $Server -Pattern '^/signed/log')[0]
+        Assert-True (-not $request.Headers.ContainsKey('Authorization'))
+        Assert-True (-not $request.PathAndQuery.Contains('api-version'))
+        $out = Join-Path $env:AZDO_PWSH_HOME 'log.txt'
+        Get-AzDoPipelineRunLog -RunId 123 -LogId 7 -OutFile $out | Out-Null
+        Assert-Equal "first`nsecond" ([IO.File]::ReadAllText($out))
+    }
+
+    It 'rejects output without a log ID and logs lacking a signed URL' {
+        Reset-Test
+        Assert-Throws { Get-AzDoPipelineRunLog -RunId 123 -OutFile x.txt } -Like '*-OutFile requires -LogId*'
+        Assert-Equal 0 @(Get-Requests $Server).Count
+        Add-Route $Server -Pattern '/build/builds/123\?' -Body @{ definition = @{ id = 42 } }
+        Add-Route $Server -Pattern '/pipelines/42/runs/123/logs/9\?' -Body @{ id = 9 }
+        Assert-Throws { Get-AzDoPipelineRunLog -RunId 123 -LogId 9 } -Like '*no download URL*'
+    }
+}
+
 Describe 'Pipeline definitions and queueing' {
     It 'lists filtered definitions across pages and requests only the missing top remainder' {
         Reset-Test

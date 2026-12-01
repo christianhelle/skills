@@ -148,3 +148,99 @@ function Start-AzDoPipeline {
     }
     $run
 }
+
+function Get-AzDoPipelineRun {
+    <# .SYNOPSIS
+    Equivalent of: azdocli pipelines runs list
+    #>
+    [CmdletBinding()]
+    param(
+        [string] $Project, [int[]] $PipelineIds, [string] $Branch,
+        [ValidateRange(1, 2147483647)] [int] $Top,
+        [ValidateSet('FinishTimeAsc', 'FinishTimeDesc', 'QueueTimeAsc', 'QueueTimeDesc', 'StartTimeAsc', 'StartTimeDesc')] [string] $QueryOrder,
+        [ValidateSet('All', 'BatchedCI', 'BuildCompletion', 'CheckInShelveset', 'IndividualCI', 'Manual', 'PullRequest', 'ResourceTrigger', 'Schedule', 'ScheduleForced', 'Triggered', 'UserCreated', 'ValidateShelveset')] [string] $Reason,
+        [ValidateSet('Canceled', 'Failed', 'None', 'PartiallySucceeded', 'Succeeded')] [string] $Result,
+        [ValidateSet('All', 'Cancelling', 'Completed', 'InProgress', 'None', 'NotStarted', 'Postponed')] [string] $Status,
+        [string] $RequestedFor, [string[]] $Tags
+    )
+    $proj = Resolve-AzDoProject $Project
+    $query = [ordered]@{ requestedFor = $RequestedFor }
+    if ($PipelineIds) { $query.definitions = $PipelineIds -join ',' }
+    if ($Branch) { $query.branchName = ConvertTo-PipelinesBranchInternal $Branch }
+    if ($Tags) { $query.tagFilters = $Tags -join ',' }
+    if ($QueryOrder) {
+        $orders = @{ FinishTimeAsc = 'finishTimeAscending'; FinishTimeDesc = 'finishTimeDescending'; QueueTimeAsc = 'queueTimeAscending'; QueueTimeDesc = 'queueTimeDescending'; StartTimeAsc = 'startTimeAscending'; StartTimeDesc = 'startTimeDescending' }
+        $query.queryOrder = $orders[$QueryOrder]
+    }
+    $canonical = @{
+        All = 'all'; BatchedCI = 'batchedCI'; BuildCompletion = 'buildCompletion'; CheckInShelveset = 'checkInShelveset'
+        IndividualCI = 'individualCI'; Manual = 'manual'; PullRequest = 'pullRequest'; ResourceTrigger = 'resourceTrigger'
+        Schedule = 'schedule'; ScheduleForced = 'scheduleForced'; Triggered = 'triggered'; UserCreated = 'userCreated'; ValidateShelveset = 'validateShelveset'
+        Canceled = 'canceled'; Failed = 'failed'; None = 'none'; PartiallySucceeded = 'partiallySucceeded'; Succeeded = 'succeeded'
+        Cancelling = 'cancelling'; Completed = 'completed'; InProgress = 'inProgress'; NotStarted = 'notStarted'; Postponed = 'postponed'
+    }
+    if ($Reason) { $query.reasonFilter = $canonical[$Reason] }
+    if ($Result) { $query.resultFilter = $canonical[$Result] }
+    if ($Status) { $query.statusFilter = $canonical[$Status] }
+    Invoke-PipelinesPagedInternal -Path ((ConvertTo-AzDoSegment $proj) + '/_apis/build/builds') -Query $query -Top $Top -FirstPageOnly
+}
+
+function Show-AzDoPipelineRun {
+    <# .SYNOPSIS
+    Equivalent of: azdocli pipelines runs show
+    #>
+    [CmdletBinding()]
+    param([Parameter(Mandatory)] [ValidateRange(1, 2147483647)] [int] $Id, [string] $Project, [switch] $Web)
+    $proj = Resolve-AzDoProject $Project
+    $run = Invoke-AzDoRequest -Path ((ConvertTo-AzDoSegment $proj) + "/_apis/build/builds/$Id") -ApiVersion $script:PipelinesApiVersion
+    if ($Web) { return Open-PipelinesWebInternal $run }
+    $run
+}
+
+function Get-AzDoPipelineRunArtifact {
+    <# .SYNOPSIS
+    Equivalent of: azdocli pipelines runs artifacts list
+    #>
+    [CmdletBinding()]
+    param([Parameter(Mandatory)] [ValidateRange(1, 2147483647)] [int] $RunId, [string] $Project)
+    $proj = Resolve-AzDoProject $Project
+    $result = Invoke-AzDoRequest -Path ((ConvertTo-AzDoSegment $proj) + "/_apis/build/builds/$RunId/artifacts") -ApiVersion $script:PipelinesApiVersion
+    foreach ($artifact in $result.value) {
+        [pscustomobject]@{ Name = $artifact.name; Type = $artifact.resource.type; DownloadUrl = $artifact.resource.downloadUrl }
+    }
+}
+
+function Get-AzDoPipelineRunTag {
+    <# .SYNOPSIS
+    Equivalent of: azdocli pipelines runs tags list
+    #>
+    [CmdletBinding()]
+    param([Parameter(Mandatory)] [ValidateRange(1, 2147483647)] [int] $RunId, [string] $Project)
+    (Show-AzDoPipelineRun -Id $RunId -Project $Project).tags
+}
+
+function Get-AzDoPipelineRunLog {
+    <# .SYNOPSIS
+    Equivalent of: azdocli pipelines runs logs
+    #>
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)] [ValidateRange(1, 2147483647)] [int] $RunId,
+        [ValidateRange(0, 2147483647)] [int] $LogId, [string] $OutFile, [string] $Project
+    )
+    $hasLog = $PSBoundParameters.ContainsKey('LogId')
+    if ($OutFile -and -not $hasLog) { throw '-OutFile requires -LogId' }
+    $proj = Resolve-AzDoProject $Project
+    $run = Show-AzDoPipelineRun -Id $RunId -Project $proj
+    if (-not $run.definition.id) { throw "Run $RunId has no pipeline definition ID" }
+    $path = (ConvertTo-AzDoSegment $proj) + "/_apis/pipelines/$($run.definition.id)/runs/$RunId/logs"
+    if (-not $hasLog) {
+        return (Invoke-AzDoRequest -Path $path -ApiVersion $script:PipelinesApiVersion).logs
+    }
+    $log = Invoke-AzDoRequest -Path "$path/$LogId" -Query @{ '$expand' = 'signedContent' } -ApiVersion $script:PipelinesApiVersion
+    if (-not $log.signedContent.url) { throw "Log $LogId has no download URL" }
+    if ($OutFile) {
+        return Invoke-AzDoRequest -Url $log.signedContent.url -Anonymous -OutFile $OutFile
+    }
+    Invoke-AzDoRequest -Url $log.signedContent.url -Anonymous -AsText
+}
