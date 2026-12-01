@@ -11,6 +11,7 @@ $script:MigrationPhaseHandlers = @{
     variable_groups = 'Invoke-MigrationVariableGroupsPhaseInternal'
     test_plans = 'Invoke-MigrationTestPlansPhaseInternal'
     dashboards = 'Invoke-MigrationDashboardsPhaseInternal'
+    work_items = 'Invoke-MigrationWorkItemsPhaseInternal'
 }
 $script:MigrationFidelity = @{
     process = 'upstream export placeholder; process customizations are not imported'; project = 'recreated; compatible target process required'
@@ -20,6 +21,7 @@ $script:MigrationFidelity = @{
     variable_groups = 'recreated; secret values blanked; linked providers require manual reconfiguration'
     test_plans = 'export-only; plans suites and test cases; manual import required'
     dashboards = 'export-only; team dashboards and widget settings; manual import required'
+    work_items = 'latest revision recreated; identities are text and history is summarized, not replayed'
 }
 $script:MigrationDependencies = @{ teams_configure = @{ Phase = 'teams_create'; Map = 'teams' } }
 

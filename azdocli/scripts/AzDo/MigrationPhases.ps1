@@ -210,6 +210,98 @@ function Invoke-MigrationTeamsConfigurePhaseInternal {
     Invoke-MigrationItemsInternal $Context $Summary $items.ToArray() 'Invoke-MigrationTeamConfigureItemInternal'
 }
 
+$script:MigrationWorkItemFields = @(
+    'System.Title', 'System.State', 'System.Reason', 'System.AreaPath', 'System.IterationPath',
+    'System.AssignedTo', 'System.CreatedBy', 'System.CreatedDate', 'System.ChangedBy', 'System.ChangedDate',
+    'System.Tags', 'System.Description', 'Microsoft.VSTS.Common.Priority', 'Microsoft.VSTS.TCM.ReproSteps',
+    'Microsoft.VSTS.Common.AcceptanceCriteria'
+)
+$script:MigrationWorkItemIdentities = @('System.AssignedTo', 'System.CreatedBy', 'System.ChangedBy', 'System.AuthorizedAs')
+
+function ConvertTo-MigrationIdentityInternal {
+    param($Value)
+    if ($Value -is [string]) { return $Value }
+    if ($Value.displayName -and $Value.uniqueName) { return "$($Value.displayName) <$($Value.uniqueName)>" }
+    if ($Value.displayName) { return [string]$Value.displayName }
+    if ($Value.uniqueName) { return [string]$Value.uniqueName }
+    $null
+}
+
+function Get-MigrationWorkItemHistoryInternal {
+    param($Context, [int] $Id)
+    $path = (ConvertTo-AzDoSegment $Context.Source.Project) + "/_apis/wit/workItems/$Id/updates"
+    $last = New-Object 'Collections.Generic.Queue[object]'
+    foreach ($update in (Invoke-AzDoSkipPagedRequest -Path $path -Session $Context.Source.Session)) {
+        $last.Enqueue($update)
+        if ($last.Count -gt 50) { [void]$last.Dequeue() }
+    }
+    $enc = { param($value) [Net.WebUtility]::HtmlEncode([string]$value) }
+    $html = New-Object Text.StringBuilder
+    [void]$html.Append("<hr/><div><h3>Migrated from $(& $enc $Context.Source.Organization)/$(& $enc $Context.Source.Project) work item #$Id</h3><ul>")
+    foreach ($update in $last) {
+        $who = ConvertTo-MigrationIdentityInternal $update.revisedBy
+        if (-not $who) { $who = 'unknown' }
+        $date = $update.revisedDate
+        if (-not $date -or "$date" -like '9999-*') { $date = 'unknown date' }
+        elseif ($date -is [datetime]) { $date = $date.ToUniversalTime().ToString('o', [Globalization.CultureInfo]::InvariantCulture) }
+        $changed = 'no field changes recorded'
+        if ($update.fields) { $changed = @($update.fields.PSObject.Properties.Name) -join ', ' }
+        [void]$html.Append("<li>Rev $(& $enc $update.rev) by $(& $enc $who) on $(& $enc $date) - fields changed: $(& $enc $changed)</li>")
+    }
+    [void]$html.Append('</ul></div>')
+    $html.ToString()
+}
+
+function Invoke-MigrationWorkItemsPhaseInternal {
+    param($Context, $Summary)
+    $project = ConvertTo-AzDoSegment $Context.Source.Project
+    $name = ConvertTo-BoardsWiqlLiteralInternal $Context.Source.Project
+    $result = Invoke-AzDoRequest -Method POST -Path "$project/_apis/wit/wiql" -Query @{ timePrecision = $true } `
+        -Body @{ query = "SELECT [System.Id] FROM WorkItems WHERE [System.TeamProject] = $name ORDER BY [System.Id]" } -Session $Context.Source.Session
+    if ($result.queryType -and $result.queryType -ne 'flat') { throw 'The source work item query did not return a flat result' }
+    $items = @(foreach ($reference in $result.workItems) {
+        $id = ConvertTo-BoardsIdInternal $reference.id
+        @{ Key = [string]$id; Data = $id }
+    })
+    Invoke-MigrationItemsInternal $Context $Summary $items 'Invoke-MigrationWorkItemItemInternal'
+}
+
+function Invoke-MigrationWorkItemItemInternal {
+    param($Context, $Data, $Tracker)
+    $source = (ConvertTo-AzDoSegment $Context.Source.Project) + "/_apis/wit/workitems/$Data"
+    $item = Invoke-AzDoRequest -Path $source -Query @{ '$expand' = 'All' } -Session $Context.Source.Session
+    if ($item.id -ne $Data -or -not $item.fields.'System.WorkItemType') { throw "Source work item $Data is missing its ID or type" }
+    $fields = $item.fields
+    $names = @($script:MigrationWorkItemFields) + @($fields.PSObject.Properties.Name | Where-Object { $_ -like 'Custom.*' -or $_ -like 'MyCustom.*' })
+    $history = Get-MigrationWorkItemHistoryInternal $Context $Data
+    $ops = @(foreach ($name in $names) {
+        $value = $fields.$name
+        if ($name -eq 'System.Description') { $value = [string]$value + $history }
+        if ($null -eq $value) { continue }
+        if ($name -in @('System.AreaPath','System.IterationPath')) {
+            $kind = 'areas'
+            if ($name -eq 'System.IterationPath') { $kind = 'iterations' }
+            $mapping = $Context.State.id_maps[$kind]
+            if ($mapping -and $mapping.ContainsKey([string]$value)) { $value = $mapping[[string]$value] }
+            else {
+                $Tracker.Warnings += "Work item $Data $name '$value' has no migrated path; using target project root"
+                $value = $Context.Target.Project
+            }
+        } elseif ($script:MigrationWorkItemIdentities -contains $name) {
+            $value = ConvertTo-MigrationIdentityInternal $value
+            if (-not $value) { $Tracker.Warnings += "Work item $Data $name could not be represented as text"; continue }
+        }
+        @{ op = 'add'; path = '/fields/' + $name.Replace('~','~0').Replace('/','~1'); value = $value }
+    })
+    if ($Context.DryRun) { Add-MigrationMapInternal $Tracker work_items ([string]$Data) ('planned:' + $Data); return }
+    $type = ConvertTo-AzDoSegment $fields.'System.WorkItemType'
+    $path = (ConvertTo-AzDoSegment $Context.Target.Project) + '/_apis/wit/workitems/$' + $type
+    $created = Invoke-MigrationWriteInternal $Context $Tracker @{
+        Method = 'POST'; Path = $path; Query = @{ bypassRules = $true; suppressNotifications = $true }; JsonPatch = $true; Body = $ops
+    }
+    Add-MigrationMapInternal $Tracker work_items ([string]$Data) ([string](ConvertTo-BoardsIdInternal $created.id))
+}
+
 function Invoke-MigrationDashboardsPhaseInternal {
     param($Context, $Summary)
     $teams = @(Get-MigrationTeamsInternal $Context.Source)

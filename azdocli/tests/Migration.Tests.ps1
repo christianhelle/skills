@@ -19,6 +19,45 @@ function Invoke-MigrationFixture {
     Invoke-AzDoMigrateProject -SourceProfile src -TargetProfile dst -Source Old -Target New -WarningAction SilentlyContinue @Options
 }
 
+Describe 'Migration work items' {
+    It 'creates latest work item revisions with mapped paths and escaped history annotations' {
+        $out = Initialize-MigrationFixture
+        Add-Route $Server -Pattern '^/src/Old/_apis/wit/classificationnodes/areas\?' -Body @{ name = 'Old'; children = @(@{ name = 'Web' }) }
+        Add-Route $Server -Pattern '^/dst/New/_apis/wit/classificationnodes/areas\?' -Body @{ name = 'New'; children = @(@{ name = 'Web' }) }
+        Add-Route $Server -Pattern '^/src/Old/_apis/wit/classificationnodes/iterations\?' -Body @{ name = 'Old'; children = @(@{ name = 'S1'; identifier = 's1' }) }
+        Add-Route $Server -Pattern '^/dst/New/_apis/wit/classificationnodes/iterations\?' -Body @{ name = 'New'; identifier = 'root'; children = @(@{ name = 'S1'; identifier = 't1' }) }
+        Add-Route $Server -Method POST -Pattern '^/src/Old/_apis/wit/wiql\?' -Body @{ queryType = 'flat'; workItems = @(@{ id = 42 }) }
+        Add-Route $Server -Pattern '^/src/Old/_apis/wit/workitems/42\?' -Body @{ id = 42; rev = 2; fields = @{
+            'System.WorkItemType' = 'User Story'; 'System.Title' = 'Login'; 'System.State' = 'Active'
+            'System.AreaPath' = 'Old\Web'; 'System.IterationPath' = 'Old\S1'; 'System.Description' = '<p>Original</p>'
+            'System.AssignedTo' = @{ displayName = 'Pat User'; uniqueName = 'pat@example.test' }
+            'Custom.Risk' = 'high'; 'System.Id' = 42
+        } }
+        Add-Route $Server -Pattern '^/src/Old/_apis/wit/workItems/42/updates\?' -Body @{ value = @(
+            @{ rev = 2; revisedBy = @{ displayName = 'A <B>' }; revisedDate = '2024-01-02T03:04:05Z'; fields = @{ 'System.State' = @{ newValue = 'Active' } } }
+        ) }
+        Add-Route $Server -Method POST -Pattern '^/dst/New/_apis/wit/workitems/\$User Story\?' -Body @{ id = 142 }
+        $result = Invoke-MigrationFixture @{ Phases = 'areas,iterations,work_items'; OutputDir = $out; Yes = $true }
+        $write = @(Get-Requests $Server -Method POST -Pattern '^/dst/.*workitems/')[0]
+        Assert-True ($write.PathAndQuery -match 'bypassRules=true')
+        Assert-True ($write.PathAndQuery -match 'suppressNotifications=true')
+        Assert-Equal 'application/json-patch+json' ($write.Headers['Content-Type'].Split(';')[0])
+        $ops = Get-RequestJson $write
+        Assert-Equal 'New\Web' ($ops | Where-Object path -eq '/fields/System.AreaPath').value
+        Assert-Equal 'New\S1' ($ops | Where-Object path -eq '/fields/System.IterationPath').value
+        Assert-Equal 'Pat User <pat@example.test>' ($ops | Where-Object path -eq '/fields/System.AssignedTo').value
+        Assert-Equal 'high' ($ops | Where-Object path -eq '/fields/Custom.Risk').value
+        Assert-Equal 0 @($ops | Where-Object path -eq '/fields/System.Id').Count
+        $description = ($ops | Where-Object path -eq '/fields/System.Description').value
+        Assert-True ($description.Contains('<p>Original</p>'))
+        Assert-True ($description.Contains('A &lt;B&gt;'))
+        Assert-True ($description.Contains('System.State'))
+        $state = ConvertFrom-Json ([IO.File]::ReadAllText($result.StatePath))
+        Assert-Equal '142' $state.id_maps.work_items.'42'
+        Assert-Equal 1 @($result.Phases | Where-Object name -eq work_items)[0].items_done
+    }
+}
+
 Describe 'Migration dashboards' {
     It 'exports every source team dashboard with widget settings and distinct team-scoped files' {
         $out = Initialize-MigrationFixture
