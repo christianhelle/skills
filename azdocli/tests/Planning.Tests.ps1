@@ -8,6 +8,66 @@ function Set-PlanningSprintFixture {
     Add-Route $Server -Pattern '/wit/workitems\?ids=' -Body @{ value = $Items }
 }
 
+function Set-PlanningCapacityFixture {
+    Add-Route $Server -Pattern '/iterations/it-1/capacities\?' -Body @{ teamMembers = @(
+        @{ teamMember = @{ id = 'u-ann'; displayName = 'Ann'; uniqueName = 'ann@example.com' }
+            activities = @(@{ name = 'Development'; capacityPerDay = 4 }, @{ name = 'Testing'; capacityPerDay = 2 })
+            daysOff = @(@{ start = '2099-03-04T00:00:00Z'; end = '2099-03-05T00:00:00Z' },
+                @{ start = '2099-03-09T00:00:00Z'; end = '2099-03-09T00:00:00Z' }) },
+        @{ teamMember = @{ id = 'u-bo'; displayName = 'Bo'; uniqueName = 'bo@example.com' }; activities = @(@{ name = ''; capacityPerDay = 1 }); daysOff = @() }
+    ) }
+    Add-Route $Server -Pattern '/iterations/it-1/teamdaysoff\?' -Body @{ daysOff = @(@{ start = '2099-03-09T00:00:00Z'; end = '2099-03-09T00:00:00Z' }) }
+    Add-Route $Server -Pattern '/proj Team/_apis/work/teamsettings\?' -Body @{ workingDays = @() }
+}
+
+Describe 'Sprint capacity' {
+    It 'counts from local today and avoids fractional floating-point overallocation' {
+        Reset-Test
+        $today = (Get-Date).Date
+        Set-PlanningSprintFixture -Start $today.AddDays(-1).ToString('yyyy-MM-dd') -Finish $today.AddDays(1).ToString('yyyy-MM-dd') -Items @(
+            @{ id = 1; fields = @{ 'System.AssignedTo' = @{ uniqueName = 'ann@example.com' }; 'Microsoft.VSTS.Scheduling.RemainingWork' = 0.6 } }
+        )
+        Set-PlanningCapacityFixture
+        Add-Route $Server -Pattern '/proj Team/_apis/work/teamsettings\?' -Body @{ workingDays = [Enum]::GetNames([DayOfWeek]) }
+        Add-Route $Server -Pattern '/iterations/it-1/capacities\?' -Body @{ teamMembers = @(
+            @{ teamMember = @{ uniqueName = 'ann@example.com' }; activities = @(@{ capacityPerDay = 0.1 }, @{ capacityPerDay = 0.2 }); daysOff = @() }
+        ) }
+        $capacity = Get-AzDoSprintCapacity
+        Assert-Equal $today.ToString('yyyy-MM-dd') $capacity.from
+        Assert-Equal 2 $capacity.workingDays
+        Assert-Equal 0.6 $capacity.total.capacity
+        Assert-Equal 0 $capacity.members[0].left
+        Assert-True (-not $capacity.members[0].overallocated)
+    }
+
+    It 'subtracts overlapping team and individual days off and separates work without member capacity' {
+        Reset-Test
+        Set-PlanningSprintFixture -Items @(
+            @{ id = 1; fields = @{ 'System.AssignedTo' = @{ uniqueName = 'ANN@example.com'; displayName = 'Ann' }; 'Microsoft.VSTS.Scheduling.RemainingWork' = 30 } },
+            @{ id = 2; fields = @{ 'System.AssignedTo' = @{ uniqueName = 'bo@example.com'; displayName = 'Bo' }; 'Microsoft.VSTS.Scheduling.RemainingWork' = 3 } },
+            @{ id = 3; fields = @{ 'System.AssignedTo' = @{ uniqueName = 'cy@example.com'; displayName = 'Cy' }; 'Microsoft.VSTS.Scheduling.RemainingWork' = 2 } },
+            @{ id = 4; fields = @{ 'Microsoft.VSTS.Scheduling.RemainingWork' = 1 } }
+        )
+        Set-PlanningCapacityFixture
+        $capacity = Get-AzDoSprintCapacity
+        Assert-Equal '2099-03-02|2099-03-13|9' ("$($capacity.from)|$($capacity.to)|$($capacity.workingDays)")
+        Assert-Equal 'ann@example.com:6:7:42:30:12:False|bo@example.com:1:9:9:3:6:False' (($capacity.members | ForEach-Object {
+            "$($_.uniqueName):$($_.perDay):$($_.days):$($_.capacity):$($_.assigned):$($_.left):$($_.overallocated)"
+        }) -join '|')
+        Assert-Equal ':1|cy@example.com:2' (($capacity.otherWork | ForEach-Object { "$($_.uniqueName):$($_.remainingWork)" }) -join '|')
+        Assert-Equal '51:33:18' ("$($capacity.total.capacity):$($capacity.total.assigned):$($capacity.total.left)")
+        Add-Route $Server -Pattern '/proj Team/_apis/work/teamsettings\?' -Body @{ workingDays = @('monday') }
+        Assert-True (Get-AzDoSprintCapacity).members[0].overallocated
+    }
+
+    It 'refuses a sprint without scheduled dates rather than reporting zero capacity' {
+        Reset-Test
+        Set-PlanningSprintFixture -Start ''
+        Assert-Throws { Get-AzDoSprintCapacity } -Like '*has no start and finish dates*'
+        Assert-Equal 0 @(Get-Requests $Server -Pattern '/capacities').Count
+    }
+}
+
 Describe 'Sprint summaries' {
     It 'keeps fractional estimates rather than rounding each item before summing' {
         Reset-Test

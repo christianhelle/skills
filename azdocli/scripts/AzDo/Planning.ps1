@@ -409,3 +409,102 @@ function Get-AzDoSprint {
         states = $states.ToArray(); total = $total; workItems = $sorted
     }
 }
+
+function Round-PlanningHoursInternal {
+    param([double] $Value)
+    [Math]::Round($Value, 6, [MidpointRounding]::AwayFromZero) + 0.0
+}
+
+function ConvertTo-PlanningRangesInternal {
+    param($DaysOff)
+    foreach ($range in $DaysOff) {
+        $start = ConvertFrom-PlanningApiDateInternal $range.start
+        $end = ConvertFrom-PlanningApiDateInternal $range.end
+        if ($null -eq $start -or $null -eq $end -or $start -gt $end) { throw 'The service returned invalid days-off dates' }
+        [pscustomobject]@{ Start = $start; End = $end }
+    }
+}
+
+function Test-PlanningOffDayInternal {
+    param([datetime] $Day, [object[]] $Ranges)
+    foreach ($range in $Ranges) { if ($Day -ge $range.Start -and $Day -le $range.End) { return $true } }
+    $false
+}
+
+function Get-AzDoSprintCapacity {
+    <# .SYNOPSIS
+    Equivalent of: azdocli boards sprint capacity
+    #>
+    [CmdletBinding()]
+    param([string] $Team, [string] $Project)
+    $proj = Resolve-AzDoProject $Project
+    $current = Get-BoardsCurrentIterationInternal $proj $Team
+    $iteration = ConvertTo-PlanningIterationInternal $current.Iteration
+    if (-not $iteration.startDate -or -not $iteration.finishDate) { throw "Sprint '$($iteration.name)' has no start and finish dates, so its capacity cannot be counted" }
+    $base = Get-BoardsTeamPathInternal $proj $current.Team '/_apis/work/teamsettings'
+    $iterationRoute = $base + '/iterations/' + (ConvertTo-AzDoSegment $current.Iteration.id)
+    $capacities = Invoke-AzDoRequest -Path ($iterationRoute + '/capacities')
+    $teamDaysOff = Invoke-AzDoRequest -Path ($iterationRoute + '/teamdaysoff')
+    $settings = Invoke-AzDoRequest -Path $base
+    $items = @(Get-PlanningIterationItemsInternal $proj $current.Team $current.Iteration.id)
+    $dayNames = [Enum]::GetNames([DayOfWeek])
+    $workingDays = @($settings.workingDays | Where-Object { $dayNames -contains $_ })
+    if (-not $workingDays.Count) { $workingDays = @('Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday') }
+    $start = ConvertTo-PlanningDateInternal $iteration.startDate
+    $finish = ConvertTo-PlanningDateInternal $iteration.finishDate
+    $from = (Get-Date).Date
+    if ($start -gt $from) { $from = $start }
+    $teamRanges = @(ConvertTo-PlanningRangesInternal $teamDaysOff.daysOff)
+    $days = New-Object System.Collections.Generic.List[datetime]
+    for ($day = $from; $day -le $finish; $day = $day.AddDays(1)) {
+        if ($workingDays -contains $day.DayOfWeek.ToString() -and -not (Test-PlanningOffDayInternal $day $teamRanges)) { $days.Add($day) }
+    }
+    $assigned = @{}
+    $names = @{}
+    foreach ($item in $items) {
+        $identity = $item.fields.'System.AssignedTo'
+        $key = ''; $name = 'Unassigned'
+        if ($identity -is [string] -and $identity) { $key = $identity.ToLowerInvariant(); $name = $identity }
+        elseif ($identity.uniqueName) {
+            $key = $identity.uniqueName.ToLowerInvariant(); $name = $identity.displayName
+            if (-not $name) { $name = $identity.uniqueName }
+        }
+        if (-not $assigned.ContainsKey($key)) { $assigned[$key] = 0.0; $names[$key] = $name }
+        $assigned[$key] += [double]$item.fields.'Microsoft.VSTS.Scheduling.RemainingWork'
+    }
+    $members = @(foreach ($entry in $capacities.teamMembers) {
+        $member = $entry.teamMember
+        if (-not $member.uniqueName) { continue }
+        $perDay = 0.0
+        foreach ($activity in $entry.activities) { $perDay += [double]$activity.capacityPerDay }
+        $perDay = Round-PlanningHoursInternal $perDay
+        $memberRanges = @(ConvertTo-PlanningRangesInternal $entry.daysOff)
+        $count = @($days | Where-Object { -not (Test-PlanningOffDayInternal $_ $memberRanges) }).Count
+        $key = $member.uniqueName.ToLowerInvariant()
+        $work = Round-PlanningHoursInternal $assigned[$key]
+        $assigned.Remove($key)
+        $capacity = Round-PlanningHoursInternal ($perDay * $count)
+        $left = Round-PlanningHoursInternal ($capacity - $work)
+        $name = $member.displayName
+        if (-not $name) { $name = $member.uniqueName }
+        [pscustomobject]@{
+            name = $name; uniqueName = $member.uniqueName; id = $member.id; perDay = $perDay; days = $count
+            capacity = $capacity; assigned = $work; left = $left; overallocated = ($left -lt 0)
+            activities = @($entry.activities); daysOff = @($entry.daysOff)
+        }
+    })
+    $other = @(foreach ($key in @($assigned.Keys | Sort-Object)) {
+        [pscustomobject]@{ name = $names[$key]; uniqueName = $key; remainingWork = Round-PlanningHoursInternal $assigned[$key] }
+    })
+    $totalCapacity = 0.0; $totalAssigned = 0.0
+    foreach ($member in $members) { $totalCapacity += $member.capacity; $totalAssigned += $member.assigned }
+    [pscustomobject]@{
+        team = $current.Team; iteration = $iteration
+        from = $from.ToString('yyyy-MM-dd', [Globalization.CultureInfo]::InvariantCulture); to = $iteration.finishDate
+        workingDays = $days.Count; members = $members; otherWork = $other
+        total = [pscustomobject]@{
+            capacity = Round-PlanningHoursInternal $totalCapacity; assigned = Round-PlanningHoursInternal $totalAssigned
+            left = Round-PlanningHoursInternal ($totalCapacity - $totalAssigned)
+        }
+    }
+}
