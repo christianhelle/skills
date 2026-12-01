@@ -244,6 +244,61 @@ Describe 'Migration pull requests' {
     }
 }
 
+Describe 'Migration YAML pipelines' {
+    It 'creates a YAML pipeline with mapped repository and variable groups' {
+        $out = Initialize-MigrationMappedRepositoryFixture
+        Add-Route $Server -Pattern '^/src/Old/_apis/distributedtask/variablegroups\?' -Body @{ value = @(
+            @{ id = 9; name = 'Settings'; type = 'Vsts'; variables = @{ color = @{ value = 'blue' } } }
+        ) }
+        Add-Route $Server -Method POST -Pattern '^/dst/_apis/distributedtask/variablegroups\?' -Body @{ id = 109 }
+        Add-Route $Server -Pattern '^/src/Old/_apis/pipelines\?' -Body @{ value = @(@{ id = 7; name = 'Build' }) }
+        Add-Route $Server -Pattern '^/src/Old/_apis/pipelines/7\?' -Body @{
+            id = 7; name = 'Build'; folder = '\Apps'; configuration = @{
+                type = 'yaml'; path = '/azure-pipelines.yml'; repository = @{ id = 's-repo'; type = 'azureReposGit' }
+            }
+        }
+        Add-Route $Server -Pattern '^/src/Old/_apis/build/definitions/7\?' -Body @{ id = 7; variableGroups = @(@{ id = 9 }) }
+        Add-Route $Server -Method POST -Pattern '^/dst/New/_apis/pipelines\?' -Body @{ id = 107 }
+        Add-Route $Server -Pattern '^/dst/New/_apis/build/definitions/107\?' -Body @{ id = 107; revision = 2; variableGroups = @(@{ id = 777 }) }
+        Add-Route $Server -Method PUT -Pattern '^/dst/New/_apis/build/definitions/107\?' -Body @{ id = 107 }
+        $result = Invoke-MigrationFixture @{ Phases = 'variable_groups,pipelines_yaml'; OutputDir = $out; Resume = $true; Yes = $true }
+        $create = Get-RequestJson @(Get-Requests $Server -Method POST -Pattern '/_apis/pipelines\?')[0]
+        Assert-Equal 't-repo' $create.configuration.repository.id
+        Assert-Equal '/azure-pipelines.yml' $create.configuration.path
+        Assert-Equal '\Apps' $create.folder
+        $update = Get-RequestJson @(Get-Requests $Server -Method PUT -Pattern '/build/definitions/107\?')[0]
+        Assert-Equal 777 $update.variableGroups[0].id
+        Assert-Equal 109 $update.variableGroups[1].id
+        Assert-Equal 2 $update.revision
+        $state = ConvertFrom-Json ([IO.File]::ReadAllText($result.StatePath))
+        Assert-Equal '107' $state.id_maps.pipelines.'7'
+    }
+
+    It 'does not recreate a pipeline after an uncertain variable-group update' {
+        $out = Initialize-MigrationMappedRepositoryFixture
+        Add-Route $Server -Pattern '^/src/Old/_apis/distributedtask/variablegroups\?' -Body @{ value = @(
+            @{ id = 9; name = 'Settings'; type = 'Vsts'; variables = @{} }
+        ) }
+        Add-Route $Server -Method POST -Pattern '^/dst/_apis/distributedtask/variablegroups\?' -Body @{ id = 109 }
+        Add-Route $Server -Pattern '^/src/Old/_apis/pipelines\?' -Body @{ value = @(@{ id = 7; name = 'Build' }) }
+        Add-Route $Server -Pattern '^/src/Old/_apis/pipelines/7\?' -Body @{
+            id = 7; name = 'Build'; configuration = @{ type = 'yaml'; path = '/pipeline.yml'; repository = @{ id = 's-repo'; type = 'azureReposGit' } }
+        }
+        Add-Route $Server -Pattern '^/src/Old/_apis/build/definitions/7\?' -Body @{ id = 7; variableGroups = @(@{ id = 9 }) }
+        Add-Route $Server -Method POST -Pattern '^/dst/New/_apis/pipelines\?' -Body @{ id = 107 }
+        Add-Route $Server -Pattern '^/dst/New/_apis/build/definitions/107\?' -Body @{ id = 107; revision = 2; variableGroups = @() }
+        Add-Route $Server -Method PUT -Pattern '^/dst/New/_apis/build/definitions/107\?' -Status 500 -Body @{ message = 'unknown outcome' }
+        Assert-Throws { Invoke-MigrationFixture @{ Phases = 'variable_groups,pipelines_yaml'; OutputDir = $out; Resume = $true; Yes = $true } } -Like '*finished with errors*'
+        $state = ConvertFrom-Json ([IO.File]::ReadAllText((Join-Path $out 'Old\report.json')))
+        Assert-Equal '107' $state.id_maps.pipelines.'7'
+        Assert-True ($null -ne $state.pending_creations.PSObject.Properties['pipelines_yaml:groups:7'])
+        Add-Route $Server -Method PUT -Pattern '^/dst/New/_apis/build/definitions/107\?' -Body @{ id = 107 }
+        Assert-Throws { Invoke-MigrationFixture @{ Phases = 'pipelines_yaml'; OutputDir = $out; Resume = $true; Yes = $true } } -Like '*finished with errors*'
+        Assert-Equal 1 @(Get-Requests $Server -Method POST -Pattern '/_apis/pipelines\?').Count
+        Assert-Equal 1 @(Get-Requests $Server -Method PUT -Pattern '/build/definitions/107\?').Count
+    }
+}
+
 Describe 'Migration work items' {
     It 'uploads large attachments in bounded chunks and removes the local download' {
         $out = Initialize-MigrationFixture

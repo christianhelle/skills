@@ -18,6 +18,7 @@ $script:MigrationPhaseHandlers = @{
     repos = 'Invoke-MigrationReposPhaseInternal'
     wikis = 'Invoke-MigrationWikisPhaseInternal'
     prs = 'Invoke-MigrationPullRequestsPhaseInternal'
+    pipelines_yaml = 'Invoke-MigrationYamlPipelinesPhaseInternal'
 }
 $script:MigrationFidelity = @{
     process = 'upstream export placeholder; process customizations are not imported'; project = 'recreated; compatible target process required'
@@ -34,6 +35,7 @@ $script:MigrationFidelity = @{
     repos = 'all Git refs copied to empty targets without deletion; Git LFS objects are not migrated'
     wikis = 'project wiki Git refs copied to an empty target; code wikis are not migrated'
     prs = 'active pull requests recreated; closed pull requests and commits exported'
+    pipelines_yaml = 'recreated against mapped repositories and variable groups; service connections need review'
 }
 $script:MigrationDependencies = @{
     teams_configure = @{ Phase = 'teams_create'; Map = 'teams' }
@@ -41,6 +43,7 @@ $script:MigrationDependencies = @{
     wi_comments = @{ Phase = 'work_items'; Map = 'work_items' }
     wi_attachments = @{ Phase = 'work_items'; Map = 'work_items' }
     prs = @{ Phase = 'repos'; Map = 'repos' }
+    pipelines_yaml = @{ Phase = 'repos'; Map = 'repos' }
 }
 
 function Get-MigrationNowInternal {
