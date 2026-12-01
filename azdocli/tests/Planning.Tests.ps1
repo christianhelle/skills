@@ -20,6 +20,23 @@ function Set-PlanningCapacityFixture {
     Add-Route $Server -Pattern '/proj Team/_apis/work/teamsettings\?' -Body @{ workingDays = @() }
 }
 
+Describe 'Changing team sprint days off' {
+    It 'replaces the full team schedule and reports refreshed capacity' {
+        Reset-Test
+        Set-PlanningSprintFixture
+        Set-PlanningCapacityFixture
+        Add-Route $Server -Method PATCH -Pattern '/iterations/it-1/teamdaysoff\?' -Body @{}
+        Assert-Equal 'proj Team' (Set-AzDoSprintDaysOff -DayOff '2099-03-10..2099-03-11', '2099-03-12').team
+        $request = (Get-Requests $Server -Method PATCH)[0]
+        Assert-True ($request.Body.Contains('2099-03-10T00:00:00Z'))
+        Assert-True ($request.Body.Contains('2099-03-11T00:00:00Z'))
+        Assert-Equal 2 @((Get-RequestJson $request).daysOff).Count
+        $before = @(Get-Requests $Server).Count
+        Assert-Throws { Set-AzDoSprintDaysOff -DayOff '2099-02-29' } -Like '*not a date*'
+        Assert-Equal $before @(Get-Requests $Server).Count
+    }
+}
+
 Describe 'Changing member sprint capacity' {
     It 'resolves members safely and patches only the requested activities or days off' {
         Reset-Test

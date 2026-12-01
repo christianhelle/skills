@@ -563,3 +563,18 @@ function ConvertTo-PlanningDaysOffInternal {
         Invoke-AzDoRequest -Method PATCH -Path $route -Body $body | Out-Null
         Get-PlanningCapacityAfterWriteInternal $current.Team $proj
 }
+
+function Set-AzDoSprintDaysOff {
+        <# .SYNOPSIS
+        Equivalent of: azdocli boards sprint set-days-off
+        #>
+        [CmdletBinding()]
+        param([Parameter(Mandatory)] [string[]] $DayOff, [string] $Team, [string] $Project)
+        $ranges = @(ConvertTo-PlanningDaysOffInternal $DayOff)
+        $proj = Resolve-AzDoProject $Project
+        $current = Get-BoardsCurrentIterationInternal $proj $Team
+        $route = Get-BoardsTeamPathInternal $proj $current.Team ('/_apis/work/teamsettings/iterations/' +
+            (ConvertTo-AzDoSegment $current.Iteration.id) + '/teamdaysoff')
+        Invoke-AzDoRequest -Method PATCH -Path $route -Body @{ daysOff = $ranges } | Out-Null
+        Get-PlanningCapacityAfterWriteInternal $current.Team $proj
+}
