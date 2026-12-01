@@ -117,6 +117,62 @@ Describe 'Work item updates and deletion' {
     }
 }
 
+Describe 'Work item attachments and links' {
+    It 'reduces attachment names to basenames and refuses overwrites or missing names' {
+        Reset-Test
+        Add-BoardsTestItem -Id 20 -Fields @{} -Relations @(
+            @{ rel = 'AttachedFile'; url = 'http://x/_apis/wit/attachments/g1?fileName=a'; attributes = @{ name = 'report.txt'; resourceSize = 3 } },
+            @{ rel = 'AttachedFile'; url = 'http://x/_apis/wit/attachments/g2'; attributes = @{ name = '../evil/log.txt' } }
+        )
+        Add-Route $Server -Pattern '/wit/attachments/g1\?' -Bytes ([byte[]]@(65,66,67))
+        Add-Route $Server -Pattern '/wit/attachments/g2\?' -Bytes ([byte[]]@(1))
+        Assert-Equal 2 @(Get-AzDoWorkItemAttachment -Id 20).Count
+        $dir = Join-Path $env:AZDO_PWSH_HOME attachments
+        Assert-Equal 'report.txt,log.txt' ((Save-AzDoWorkItemAttachment -Id 20 -Dir $dir | ForEach-Object Name) -join ',')
+        Assert-Equal 'ABC' ([IO.File]::ReadAllText((Join-Path $dir report.txt)))
+        Assert-Throws { Save-AzDoWorkItemAttachment -Id 20 -Dir $dir -Name REPORT.TXT } -Like '*already exists*'
+        Assert-Throws { Save-AzDoWorkItemAttachment -Id 20 -Dir $dir -Name nope } -Like '*No attachment named*'
+    }
+
+    It 'lists supported links with detail lookups and warns about unavailable linked items' {
+        Reset-Test
+        $org = (Get-AzDoContext).Organization
+        Add-BoardsTestItem -Id 30 -Fields @{} -Relations @(
+            @{ rel = 'System.LinkTypes.Hierarchy-Reverse'; url = "$org/_apis/wit/workItems/31" },
+            @{ rel = 'System.LinkTypes.Dependency-Forward'; url = "$org/_apis/wit/workItems/32"; attributes = @{ comment = 'after' } },
+            @{ rel = 'ArtifactLink'; url = 'vstfs:///Git/Commit/x' }
+        )
+        Add-Route $Server -Pattern '/wit/workitems\?' -Body @{ value = @(@{ id = 31; fields = @{ 'System.WorkItemType' = 'Epic'; 'System.Title' = 'Big' } }) }
+        $links = @(Get-AzDoWorkItemLink -Id 30 -WarningVariable warned -WarningAction SilentlyContinue)
+        Assert-Equal 2 $links.Count
+        Assert-Equal 'Epic' $links[0].workItemType
+        Assert-Equal 'successor' $links[1].linkType
+        Assert-Equal 'after' $links[1].comment
+        Assert-True (($warned -join '') -like '*32*unavailable*')
+    }
+
+    It 'reads back added links and removes all matching relations in descending index order' {
+        Reset-Test
+        $org = (Get-AzDoContext).Organization
+        Add-Route $Server -Method PATCH -Pattern '/workitems/30\?' -Body @{ id = 30 }
+        Add-BoardsTestItem -Id 30 -Rev 7 -Fields @{} -Relations @(
+            @{ rel = 'System.LinkTypes.Related'; url = "$org/_apis/wit/workItems/33" },
+            @{ rel = 'System.LinkTypes.Hierarchy-Forward'; url = "$org/_apis/wit/workItems/33" },
+            @{ rel = 'System.LinkTypes.Related'; url = "$org/_apis/wit/workItems/34" }
+        )
+        Add-Route $Server -Pattern '/wit/workitems\?' -Body @{ value = @(@{ id = 33; fields = @{} }, @{ id = 34; fields = @{} }) }
+        Assert-Equal 2 @(Add-AzDoWorkItemLink -Id 30 -Type related -Target '33,34' -Comment see).Count
+        $ops = Get-RequestJson (Get-Requests $Server -Method PATCH)[0]
+        Assert-Equal 'System.LinkTypes.Related' $ops[1].value.rel
+        Assert-Equal 'see' $ops[1].value.attributes.comment
+        Assert-Throws { Add-AzDoWorkItemLink -Id 30 -Type child -Target 30 } -Like '*cannot be linked to itself*'
+        Assert-Equal 3 @(Remove-AzDoWorkItemLink -Id 30 -Target 33,34).Count
+        $ops = Get-RequestJson (Get-Requests $Server -Method PATCH)[-1]
+        Assert-Equal '/rev,/relations/2,/relations/1,/relations/0' (($ops | ForEach-Object path) -join ',')
+        Assert-Throws { Remove-AzDoWorkItemLink -Id 30 -Target 34 -Type child } -Like '*no child link to #34*'
+    }
+}
+
 Describe 'Work item list and show' {
     It 'lists my items with escaped WIQL filters and reports unavailable details' {
         Reset-Test

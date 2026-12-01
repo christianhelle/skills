@@ -480,3 +480,156 @@ function Remove-AzDoWorkItem {
     Invoke-AzDoRequest -Method DELETE -Path (Get-BoardsProjectPathInternal $proj "/_apis/wit/workitems/$number") | Out-Null
     [pscustomobject]@{ Id = $number; Deleted = 'RecycleBin'; State = $null }
 }
+
+function Get-AzDoWorkItemAttachment {
+    <# .SYNOPSIS
+    Equivalent of: azdocli boards work-item attachment list
+    #>
+    [CmdletBinding()]
+    param([Parameter(Mandatory)] [string] $Id, [string] $Project)
+    $number = ConvertTo-BoardsIdInternal $Id
+    $proj = Resolve-AzDoProject $Project
+    $item = Get-BoardsWorkItemRawInternal $proj $number -Relations
+    foreach ($relation in $item.relations) {
+        if ($relation.rel -ne 'AttachedFile') { continue }
+        if ($relation.url -notmatch '/_apis/wit/attachments/([^/?&]+)') { throw "Work item $number contains an invalid attachment URL" }
+        $attachmentId = $Matches[1]
+        $name = $relation.attributes.name
+        if (-not $name) { $name = $attachmentId }
+        [pscustomobject]@{ id = $attachmentId; name = $name; size = $relation.attributes.resourceSize }
+    }
+}
+
+function Save-AzDoWorkItemAttachment {
+    <# .SYNOPSIS
+    Equivalent of: azdocli boards work-item attachment download
+    #>
+    [CmdletBinding()]
+    param([Parameter(Mandatory)] [string] $Id, [string] $Project, [string] $Name, [string] $Dir = '.')
+    $attachments = @(Get-AzDoWorkItemAttachment -Id $Id -Project $Project)
+    if ($PSBoundParameters.ContainsKey('Name')) {
+        $attachments = @($attachments | Where-Object { $_.name -eq $Name })
+        if (-not $attachments.Count) { throw "No attachment named '$Name'" }
+    }
+    $root = $PSCmdlet.GetUnresolvedProviderPathFromPSPath($Dir)
+    [void][IO.Directory]::CreateDirectory($root)
+    $proj = Resolve-AzDoProject $Project
+    foreach ($attachment in $attachments) {
+        $fileName = $attachment.name.Split([char[]]@('/', '\'))[-1]
+        if (-not $fileName -or $fileName -eq '.' -or $fileName -eq '..' -or $fileName.IndexOfAny([IO.Path]::GetInvalidFileNameChars()) -ge 0) { throw "Invalid attachment file name '$fileName'" }
+        $target = [IO.Path]::Combine($root, $fileName)
+        if (Test-Path -LiteralPath $target) { throw "'$target' already exists; remove it or pick another -Dir" }
+        [byte[]]$bytes = Invoke-AzDoRequest -Path (Get-BoardsProjectPathInternal $proj ('/_apis/wit/attachments/' + (ConvertTo-AzDoSegment $attachment.id))) -Query @{ download = $true } -AsBytes
+        if ($null -eq $bytes) { $bytes = New-Object byte[] 0 }
+        $stream = [IO.File]::Open($target, [IO.FileMode]::CreateNew, [IO.FileAccess]::Write, [IO.FileShare]::None)
+        try { $stream.Write($bytes, 0, $bytes.Length) } finally { $stream.Dispose() }
+        Get-Item -LiteralPath $target
+    }
+}
+
+$script:BoardsLinkTypes = [ordered]@{
+    parent = 'System.LinkTypes.Hierarchy-Reverse'; child = 'System.LinkTypes.Hierarchy-Forward'; related = 'System.LinkTypes.Related'
+    predecessor = 'System.LinkTypes.Dependency-Reverse'; successor = 'System.LinkTypes.Dependency-Forward'
+    duplicate = 'System.LinkTypes.Duplicate-Forward'; 'duplicate-of' = 'System.LinkTypes.Duplicate-Reverse'
+}
+
+function Get-BoardsLinksInternal {
+    param($Relations)
+    $index = 0
+    foreach ($relation in $Relations) {
+        $type = @($script:BoardsLinkTypes.Keys | Where-Object { $script:BoardsLinkTypes[$_] -eq $relation.rel } | Select-Object -First 1)
+        if ($type.Count -and $relation.url -match '/_apis/wit/workitems/(\d+)(?:$|[/?&])') {
+            [pscustomobject]@{ Index = $index; linkType = $type[0]; id = [int]$Matches[1]; comment = $relation.attributes.comment }
+        }
+        $index++
+    }
+}
+
+function Get-BoardsWorkItemBatchInternal {
+    param([string] $Project, [int[]] $Ids, [string[]] $Fields, [switch] $OmitErrors)
+    for ($offset = 0; $offset -lt $Ids.Count; $offset += 200) {
+        $last = [Math]::Min($offset + 199, $Ids.Count - 1)
+        $query = @{ ids = $Ids[$offset..$last] -join ',' }
+        if ($Fields) { $query.fields = $Fields -join ',' }
+        if ($OmitErrors) { $query.errorPolicy = 'omit' }
+        (Invoke-AzDoRequest -Path (Get-BoardsProjectPathInternal $Project '/_apis/wit/workitems') -Query $query).value
+    }
+}
+
+function Add-BoardsLinkDetailsInternal {
+    param([string] $Project, [object[]] $Links)
+    if (-not $Links.Count) { return }
+    $items = @{}
+    try {
+        Get-BoardsWorkItemBatchInternal $Project @($Links.id | Sort-Object -Unique) -Fields System.Title,System.State,System.WorkItemType -OmitErrors |
+            ForEach-Object { $items[[int]$_.id] = $_ }
+    } catch { Write-Warning "Could not read some linked work items: $($_.Exception.Message)" }
+    foreach ($link in $Links) {
+        $item = $items[[int]$link.id]
+        if (-not $item) { Write-Warning "Linked work item $($link.id) is unavailable" }
+        [pscustomobject]@{
+            linkType = $link.linkType; id = $link.id; comment = $link.comment
+            workItemType = $item.fields.'System.WorkItemType'; state = $item.fields.'System.State'; title = $item.fields.'System.Title'
+        }
+    }
+}
+
+function Get-AzDoWorkItemLink {
+    <# .SYNOPSIS
+    Equivalent of: azdocli boards work-item link list
+    #>
+    [CmdletBinding()]
+    param([Parameter(Mandatory)] [string] $Id, [string] $Project)
+    $number = ConvertTo-BoardsIdInternal $Id
+    $proj = Resolve-AzDoProject $Project
+    $item = Get-BoardsWorkItemRawInternal $proj $number -Relations
+    Add-BoardsLinkDetailsInternal $proj @(Get-BoardsLinksInternal $item.relations)
+}
+
+function Add-AzDoWorkItemLink {
+    <# .SYNOPSIS
+    Equivalent of: azdocli boards work-item link add
+    #>
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)] [string] $Id,
+        [Parameter(Mandatory)] [ValidateSet('parent','child','related','predecessor','successor','duplicate','duplicate-of')] [string] $Type,
+        [Parameter(Mandatory)] [string[]] $Target, [string] $Comment, [string] $Project
+    )
+    $number = ConvertTo-BoardsIdInternal $Id
+    $targets = @($Target | ForEach-Object { $_.Split(',') } | ForEach-Object { ConvertTo-BoardsIdInternal $_ })
+    if ($targets -contains $number) { throw "Work item $number cannot be linked to itself" }
+    $proj = Resolve-AzDoProject $Project
+    $ops = @(foreach ($targetId in $targets) { New-BoardsRelationOpInternal $script:BoardsLinkTypes[$Type] (Get-BoardsWorkItemApiUrlInternal $targetId) @{ comment = $Comment } })
+    $updated = Update-BoardsWorkItemInternal $proj $number $ops
+    if (-not $updated.PSObject.Properties['relations']) { $updated = Get-BoardsWorkItemRawInternal $proj $number -Relations }
+    $added = @(Get-BoardsLinksInternal $updated.relations | Where-Object { $_.linkType -eq $Type -and $targets -contains $_.id })
+    foreach ($targetId in $targets) {
+        if (@($added.id) -notcontains $targetId) { throw "Link update for work item $number succeeded but link to #$targetId could not be verified; inspect before retrying" }
+    }
+    Add-BoardsLinkDetailsInternal $proj $added
+}
+
+function Remove-AzDoWorkItemLink {
+    <# .SYNOPSIS
+    Equivalent of: azdocli boards work-item link remove
+    #>
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)] [string] $Id, [Parameter(Mandatory)] [string[]] $Target,
+        [ValidateSet('parent','child','related','predecessor','successor','duplicate','duplicate-of')] [string] $Type, [string] $Project
+    )
+    $number = ConvertTo-BoardsIdInternal $Id
+    $targets = @($Target | ForEach-Object { $_.Split(',') } | ForEach-Object { ConvertTo-BoardsIdInternal $_ })
+    $proj = Resolve-AzDoProject $Project
+    $item = Get-BoardsWorkItemRawInternal $proj $number -Relations
+    $removed = @(Get-BoardsLinksInternal $item.relations | Where-Object { $targets -contains $_.id -and (-not $Type -or $_.linkType -eq $Type) })
+    foreach ($targetId in $targets) {
+        if (@($removed.id) -notcontains $targetId) { throw "Work item $number has no $Type link to #$targetId" }
+    }
+    $ops = @()
+    if ($null -ne $item.rev) { $ops += @{ op = 'test'; path = '/rev'; value = $item.rev } }
+    $ops += @($removed | Sort-Object Index -Descending | ForEach-Object { @{ op = 'remove'; path = "/relations/$($_.Index)" } })
+    Update-BoardsWorkItemInternal $proj $number $ops | Out-Null
+    Add-BoardsLinkDetailsInternal $proj $removed
+}
