@@ -362,6 +362,55 @@ function Invoke-MigrationWorkItemLinkItemInternal {
     Invoke-MigrationWriteInternal $Context $Tracker @{ Method = 'PATCH'; Path = $target; JsonPatch = $true; Body = $ops } | Out-Null
 }
 
+function Invoke-MigrationWorkItemCommentsPhaseInternal {
+    param($Context, $Summary)
+    $items = New-Object 'Collections.Generic.List[object]'
+    foreach ($mapping in @(Get-MigrationWorkItemMapItemsInternal $Context)) {
+        $sourceId = $mapping.Data.SourceId
+        $path = (ConvertTo-AzDoSegment $Context.Source.Project) + "/_apis/wit/workItems/$sourceId/comments"
+        $query = @{ '$top' = 200; order = 'asc' }
+        $seen = @{}
+        do {
+            $page = Invoke-AzDoRequest -Path $path -Query $query -ApiVersion '7.1-preview.4' -Session $Context.Source.Session
+            if (-not $page -or -not $page.PSObject.Properties['comments']) { throw "Work item $sourceId comments response is missing its comments collection" }
+            foreach ($comment in $page.comments) {
+                if ($comment.isDeleted) { continue }
+                $id = ConvertTo-BoardsIdInternal $comment.id
+                $items.Add(@{
+                    Key = "$sourceId`:$id"
+                    Data = @{ SourceId = $sourceId; TargetId = $mapping.Data.TargetId; Comment = $comment }
+                })
+            }
+            $token = [string]$page.continuationToken
+            if ($token) {
+                if ($seen.ContainsKey($token)) { throw "Work item $sourceId comments returned a repeated continuation token" }
+                $seen[$token] = $true
+                $query.continuationToken = $token
+            }
+        } while ($token)
+    }
+    Invoke-MigrationItemsInternal $Context $Summary $items.ToArray() 'Invoke-MigrationWorkItemCommentItemInternal'
+}
+
+function Invoke-MigrationWorkItemCommentItemInternal {
+    param($Context, $Data, $Tracker)
+    $comment = $Data.Comment
+    $key = "$($Data.SourceId):$($comment.id)"
+    if ($Context.DryRun) { Add-MigrationMapInternal $Tracker work_item_comments $key ('planned:' + $key); return }
+    $id = ConvertTo-BoardsIdInternal $Data.TargetId
+    $author = ConvertTo-MigrationIdentityInternal $comment.createdBy
+    if (-not $author) { $author = 'unknown' }
+    $date = $comment.createdDate
+    if (-not $date) { $date = 'unknown date' }
+    elseif ($date -is [datetime]) { $date = $date.ToUniversalTime().ToString('o', [Globalization.CultureInfo]::InvariantCulture) }
+    $path = (ConvertTo-AzDoSegment $Context.Target.Project) + "/_apis/wit/workItems/$id/comments"
+    $created = Invoke-MigrationWriteInternal $Context $Tracker @{
+        Method = 'POST'; Path = $path; Query = @{ format = 'markdown' }; ApiVersion = '7.1-preview.4'
+        Body = @{ text = "[Originally by $author on $date]`n`n$($comment.text)" }
+    }
+    Add-MigrationMapInternal $Tracker work_item_comments $key ([string](ConvertTo-BoardsIdInternal $created.id))
+}
+
 function Invoke-MigrationDashboardsPhaseInternal {
     param($Context, $Summary)
     $teams = @(Get-MigrationTeamsInternal $Context.Source)

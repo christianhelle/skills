@@ -20,6 +20,34 @@ function Invoke-MigrationFixture {
 }
 
 Describe 'Migration work items' {
+    It 'reposts paged non-deleted comments in order with their original authors' {
+        $out = Initialize-MigrationFixture
+        Add-Route $Server -Method POST -Pattern '^/src/Old/_apis/wit/wiql\?' -Body @{ workItems = @(@{ id = 1 }) }
+        Add-Route $Server -Pattern '^/src/Old/_apis/wit/workitems/1\?' -Body @{ id = 1; fields = @{ 'System.WorkItemType' = 'Task'; 'System.Title' = 'One' } }
+        Add-Route $Server -Pattern '^/src/Old/_apis/wit/workitems/1/updates\?' -Body @{ value = @() }
+        Add-Route $Server -Method POST -Pattern '^/dst/New/_apis/wit/workitems/\$Task\?' -Body @{ id = 101 }
+        Add-Route $Server -Pattern '^/src/Old/_apis/wit/workItems/1/comments\?' -Body @{
+            comments = @(@{ id = 11; text = 'First'; createdBy = @{ displayName = 'Alex' }; createdDate = '2024-01-01T10:00:00Z' })
+            continuationToken = 'page-2'
+        }
+        Add-Route $Server -Pattern '^/src/Old/_apis/wit/workItems/1/comments\?.*continuationToken=page-2' -Body @{ comments = @(
+            @{ id = 12; text = 'Second'; createdBy = @{ displayName = 'Bo'; uniqueName = 'bo@example.test' }; createdDate = '2024-01-02T10:00:00Z' },
+            @{ id = 13; text = 'Deleted'; isDeleted = $true; createdDate = '2024-01-03T10:00:00Z' }
+        ) }
+        Add-Route $Server -Method POST -Pattern '^/dst/New/_apis/wit/workItems/101/comments\?' -Body @{ id = 202 }
+        Add-Route $Server -Method POST -Pattern '^/dst/New/_apis/wit/workItems/101/comments\?' -Body @{ id = 201 } -Times 1
+        $result = Invoke-MigrationFixture @{ Phases = 'work_items,wi_comments'; OutputDir = $out; Yes = $true }
+        $writes = @(Get-Requests $Server -Method POST -Pattern '/comments\?')
+        Assert-Equal 2 $writes.Count
+        Assert-True ((Get-RequestJson $writes[0]).text -like '*Originally by Alex*2024-01-01*First')
+        Assert-True ((Get-RequestJson $writes[1]).text -like '*Originally by Bo <bo@example.test>*2024-01-02*Second')
+        Assert-Equal 2 @(Get-Requests $Server -Method GET -Pattern '/comments\?').Count
+        $state = ConvertFrom-Json ([IO.File]::ReadAllText($result.StatePath))
+        Assert-Equal '201' $state.id_maps.work_item_comments.'1:11'
+        Assert-Equal '202' $state.id_maps.work_item_comments.'1:12'
+        Assert-Equal 2 @($result.Phases | Where-Object name -eq wi_comments)[0].items_done
+    }
+
     It 'does not duplicate a target link returned without its optional project segment' {
         $out = Initialize-MigrationFixture
         $src = "$($Server.BaseUrl)/src"
