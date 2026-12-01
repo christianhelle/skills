@@ -19,6 +19,71 @@ function Invoke-MigrationFixture {
     Invoke-AzDoMigrateProject -SourceProfile src -TargetProfile dst -Source Old -Target New -WarningAction SilentlyContinue @Options
 }
 
+Describe 'Migration team configuration' {
+    It 'dry-runs new team settings and board details while warning about unmapped iterations' {
+        $out = Initialize-MigrationFixture
+        Add-Route $Server -Pattern '^/src/_apis/projects/Old/teams\?' -Body @{ value = @(@{ id = 's-web'; name = 'Web' }) }
+        Add-Route $Server -Pattern '^/dst/_apis/projects/New/teams\?' -Body @{ value = @() }
+        Add-Route $Server -Pattern '^/src/Old/_apis/wit/classificationnodes/iterations\?' -Body @{ name = 'Old' }
+        Add-Route $Server -Pattern '^/dst/New/_apis/wit/classificationnodes/iterations\?' -Body @{ name = 'New'; identifier = 'root-guid' }
+        Add-Route $Server -Pattern '^/src/Old/s-web/_apis/work/teamsettings/teamfieldvalues\?' -Body @{ defaultValue = 'Old'; values = @(@{ value = 'Old'; includeChildren = $true }) }
+        Add-Route $Server -Pattern '^/src/Old/s-web/_apis/work/teamsettings/iterations\?' -Body @{ value = @(@{ path = 'Old\Missing' }) }
+        Add-Route $Server -Pattern '^/src/Old/s-web/_apis/work/teamsettings\?' -Body @{ defaultIterationMacro = '@CurrentIteration' }
+        Add-Route $Server -Pattern '^/src/Old/s-web/_apis/work/boards\?' -Body @{ value = @(@{ id = 's-board'; name = 'Stories' }) }
+        Add-Route $Server -Pattern '^/src/Old/s-web/_apis/work/boards/s-board/(columns|rows)\?' -Body @{ value = @(@{ name = 'Lane' }) }
+        $result = Invoke-MigrationFixture @{ Phases = 'teams_create,teams_configure'; OutputDir = $out; DryRun = $true }
+        Assert-Equal 2 @(Get-Requests $Server -Pattern '/s-board/(columns|rows)').Count
+        Assert-Equal 0 @(Get-Requests $Server | Where-Object Method -ne GET).Count
+        Assert-Equal 0 @(Get-Requests $Server -Pattern '^/dst/.*/boards').Count
+        Assert-Equal 1 @(@($result.Phases | Where-Object name -eq teams_configure)[0].warnings | Where-Object { $_ -like '*Unmapped iteration*' }).Count
+    }
+
+    It 'rejects missing prerequisites before requests rather than silently configuring no teams' {
+        $out = Initialize-MigrationFixture
+        Assert-Throws { Invoke-MigrationFixture @{ Phases = 'teams_configure'; OutputDir = $out; Yes = $true } } -Like '*requires teams_create*'
+        Assert-Equal 0 @(Get-Requests $Server).Count
+    }
+
+    It 'remaps team areas iterations and board IDs while retaining default-iteration macros' {
+        $out = Initialize-MigrationFixture
+        Add-Route $Server -Pattern '^/src/_apis/projects/Old/teams\?' -Body @{ value = @(@{ id = 's-web'; name = 'Web' }) }
+        Add-Route $Server -Pattern '^/dst/_apis/projects/New/teams\?' -Body @{ value = @(@{ id = 't-web'; name = 'Web' }) }
+        Add-Route $Server -Pattern '^/src/Old/_apis/wit/classificationnodes/iterations\?' -Body @{ name = 'Old'; identifier = 's-root'; children = @(@{ name = 'S1'; identifier = 's-sprint' }) }
+        Add-Route $Server -Pattern '^/dst/New/_apis/wit/classificationnodes/iterations\?' -Body @{ name = 'New'; identifier = 't-root'; children = @(@{ name = 'S1'; identifier = 't-sprint' }) }
+        Add-Route $Server -Pattern '^/src/Old/s-web/_apis/work/teamsettings/teamfieldvalues\?' -Body @{
+            defaultValue = 'Old\Web'; values = @(@{ value = 'Old\Web'; includeChildren = $true })
+        }
+        Add-Route $Server -Pattern '^/src/Old/s-web/_apis/work/teamsettings/iterations\?' -Body @{ value = @(@{ id = 's-sprint'; path = 'Old\S1' }) }
+        Add-Route $Server -Pattern '^/dst/New/t-web/_apis/work/teamsettings/iterations\?' -Body @{ value = @() }
+        Add-Route $Server -Pattern '^/src/Old/s-web/_apis/work/teamsettings\?' -Body @{
+            workingDays = @('monday','friday'); defaultIterationMacro = '@CurrentIteration'; backlogIteration = @{ id = 's-root'; name = 'Old' }
+        }
+        foreach ($side in 'src','dst') {
+            $project = 'Old'; $team = 's-web'; $board = 's-board'; $column = 's-column'
+            if ($side -eq 'dst') { $project = 'New'; $team = 't-web'; $board = 't-board'; $column = 't-column' }
+            $base = "^/$side/$project/$team/_apis/work/boards"
+            Add-Route $Server -Pattern ($base + '\?') -Body @{ value = @(@{ id = $board; name = 'Stories' }) }
+            Add-Route $Server -Pattern ($base + "/$board/columns\?") -Body @{ value = @(@{ id = $column; name = 'Active'; stateMappings = @{ Task = 'Active' } }) }
+            Add-Route $Server -Pattern ($base + "/$board/rows\?") -Body @{ value = @() }
+        }
+        Add-Route $Server -Method PATCH -Pattern '^/dst/New/t-web/_apis/work/teamsettings' -Body @{}
+        Add-Route $Server -Method POST -Pattern '^/dst/New/t-web/_apis/work/teamsettings/iterations\?' -Body @{ id = 't-sprint' }
+        Add-Route $Server -Method PUT -Pattern '^/dst/New/t-web/_apis/work/boards/t-board/' -Body @{}
+        $result = Invoke-MigrationFixture @{ Phases = 'teams_create,teams_configure'; OutputDir = $out; Yes = $true }
+        Assert-Equal 'done' @($result.Phases | Where-Object name -eq teams_configure)[0].status
+        $areas = Get-RequestJson (Get-Requests $Server -Method PATCH -Pattern '/teamfieldvalues')[0]
+        Assert-Equal 'New\Web' $areas.defaultValue
+        Assert-True $areas.values[0].includeChildren
+        $settings = Get-RequestJson (Get-Requests $Server -Method PATCH -Pattern '/teamsettings\?')[0]
+        Assert-Equal 't-root' $settings.backlogIteration
+        Assert-Equal '@CurrentIteration' $settings.defaultIterationMacro
+        Assert-Equal 't-sprint' (Get-RequestJson (Get-Requests $Server -Method POST)[0]).id
+        $columns = Get-RequestJson (Get-Requests $Server -Method PUT -Pattern '/columns')[0]
+        Assert-Equal 't-column' $columns[0].id
+        Assert-Equal 'Active' $columns[0].stateMappings.Task
+    }
+}
+
 Describe 'Migration teams' {
     It 'reuses matching teams and creates only missing teams without migrating membership' {
         $out = Initialize-MigrationFixture

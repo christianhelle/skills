@@ -6,13 +6,14 @@ $script:MigrationPhaseOrder = @(
 $script:MigrationPhaseHandlers = @{
     process = 'Invoke-MigrationProcessPhaseInternal'; project = 'Invoke-MigrationProjectPhaseInternal'
     areas = 'Invoke-MigrationAreasPhaseInternal'; iterations = 'Invoke-MigrationIterationsPhaseInternal'
-    teams_create = 'Invoke-MigrationTeamsCreatePhaseInternal'
+    teams_create = 'Invoke-MigrationTeamsCreatePhaseInternal'; teams_configure = 'Invoke-MigrationTeamsConfigurePhaseInternal'
 }
 $script:MigrationFidelity = @{
     process = 'upstream export placeholder; process customizations are not imported'; project = 'recreated; compatible target process required'
     areas = 'recreated; existing paths reused'; iterations = 'recreated; existing paths reused without changing their dates'
-    teams_create = 'recreated; team memberships and permissions are not migrated'
+    teams_create = 'recreated; team memberships and permissions are not migrated'; teams_configure = 'recreated; unmapped iterations require manual follow-up'
 }
+$script:MigrationDependencies = @{ teams_configure = @{ Phase = 'teams_create'; Map = 'teams' } }
 
 function Get-MigrationNowInternal {
     [datetime]::UtcNow.ToString('yyyy-MM-ddTHH:mm:ssZ', [Globalization.CultureInfo]::InvariantCulture)
@@ -82,6 +83,20 @@ function Write-MigrationReportsInternal {
 function Get-MigrationProjectsInternal {
     param($Session)
     Invoke-AzDoSkipPagedRequest -Path '_apis/projects' -Session $Session
+}
+
+function Assert-MigrationDependenciesInternal {
+    param($State, [string[]] $Selected, [string] $Running)
+    $names = $Selected
+    if ($Running) { $names = @($Running) }
+    foreach ($name in $names) {
+        $dependency = $script:MigrationDependencies[$name]
+        if (-not $dependency) { continue }
+        $prior = @($State.phases | Where-Object { $_.name -eq $dependency.Phase })
+        if ($State.id_maps[$dependency.Map].Count -gt 0 -or ($prior.Count -and $prior[0].status -eq 'done')) { continue }
+        if (-not $Running -and $Selected -contains $dependency.Phase) { continue }
+        throw "Phase '$name' requires $($dependency.Phase) in this run or its completed state and ID maps"
+    }
 }
 
 function Add-MigrationErrorInternal {
@@ -264,6 +279,7 @@ function Invoke-AzDoMigrateProject {
                 })
             }
         }
+        Assert-MigrationDependenciesInternal $state $selected
         $context = @{
             Source = @{ Organization = $sourceConnection.Organization; Project = $Source; Session = $sourceConnection.Session }
             Target = @{ Organization = $targetConnection.Organization; Project = $Target; Session = $targetConnection.Session }
@@ -292,6 +308,7 @@ function Invoke-AzDoMigrateProject {
             $phase.items_total = 0; $phase.items_done = 0; $phase.items_failed = 0
             Save-MigrationStateInternal $context
             try {
+                Assert-MigrationDependenciesInternal $state $selected -Running $phase.name
                 & $script:MigrationPhaseHandlers[$phase.name] -Context $context -Summary $phase | Out-Null
                 if ($phase.items_failed) { $phase.status = 'failed' } else { $phase.status = 'done' }
             } catch {

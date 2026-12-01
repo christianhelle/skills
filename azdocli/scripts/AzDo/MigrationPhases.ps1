@@ -129,3 +129,137 @@ function Invoke-MigrationTeamCreateItemInternal {
     }
     Add-MigrationMapInternal $Tracker teams $team.id $target.id
 }
+
+function Resolve-MigrationLogicalPathInternal {
+    param($Context, [string] $Path, [string] $Group)
+    $segments = @($Path.TrimStart([char[]]@('\','/')).Split([char[]]@('\','/')))
+    if (-not $segments.Count -or $segments[0] -ne $Context.Source.Project) { throw "Path '$Path' is outside the source project" }
+    $root = 'Area'
+    if ($Group -eq 'iterations') { $root = 'Iteration' }
+    $logical = Get-PlanningLogicalPathInternal $Context.Source.Project $Path $root
+    $map = $Context.State.id_maps[$Group]
+    if ($map -and $map.ContainsKey($logical)) { return $map[$logical] }
+    $Context.Target.Project + $logical.Substring($Context.Source.Project.Length)
+}
+
+function Resolve-MigrationIterationReferenceInternal {
+    param($Context, $Data, $Reference, $Tracker)
+    if (-not $Reference) { return $null }
+    $path = $Reference.path
+    if (-not $path -and $Reference.id) {
+        $found = @($Data.SourceIterations | Where-Object { $_.Node.identifier -eq $Reference.id })
+        if ($found.Count -eq 1) { $path = $found[0].Path }
+    }
+    if (-not $path -and $Reference.name) {
+        $found = @($Data.SourceIterations | Where-Object { $_.Node.name -eq $Reference.name -or $_.Path -eq $Reference.name })
+        if ($found.Count -eq 1) { $path = $found[0].Path }
+    }
+    if ($path) {
+        $target = Resolve-MigrationLogicalPathInternal $Context $path iterations
+        if ($Data.TargetIterationIds[$target]) { return $Data.TargetIterationIds[$target] }
+        $map = $Context.State.id_maps.iterations
+        if ($Context.DryRun -and $map -and $map.ContainsKey($path)) { return 'planned:' + $target }
+    }
+    $Tracker.Warnings += "Unmapped iteration '$($Reference.name)$($Reference.path)' was skipped; configure it manually"
+    $null
+}
+
+function Invoke-MigrationTeamsConfigurePhaseInternal {
+    param($Context, $Summary)
+    $teams = $Context.State.id_maps.teams
+    if (-not $teams.Count) { return }
+    $sourceIterations = @(Get-MigrationClassificationRecordsInternal $Context.Source iterations)
+    $targetIds = @{}
+    if ($Context.State.id_maps.iteration_ids) {
+        foreach ($path in $Context.State.id_maps.iteration_ids.Keys) { $targetIds[$path] = $Context.State.id_maps.iteration_ids[$path] }
+    }
+    if ($Context.TargetProject) {
+        foreach ($entry in @(Get-MigrationClassificationRecordsInternal $Context.Target iterations)) {
+            if ($entry.Node.identifier) { $targetIds[$entry.Path] = $entry.Node.identifier }
+        }
+    }
+    $items = New-Object 'Collections.Generic.List[object]'
+    foreach ($sourceTeam in @($teams.Keys | Sort-Object)) {
+        $targetTeam = $teams[$sourceTeam]
+        if (-not $Context.DryRun -and $targetTeam.StartsWith('planned:')) { throw 'A planned team ID cannot be used for a real migration' }
+        $data = @{
+            SourceTeam = $sourceTeam; TargetTeam = $targetTeam
+            SourceIterations = $sourceIterations; TargetIterationIds = $targetIds
+        }
+        foreach ($kind in @('field_values','iterations','settings')) {
+            $part = $data.Clone(); $part.Kind = $kind
+            $items.Add(@{ Key = "$sourceTeam`:$kind"; Data = $part })
+        }
+        $sourceBase = Get-BoardsTeamPathInternal $Context.Source.Project $sourceTeam '/_apis/work/boards'
+        $sourceBoards = @(Invoke-AzDoPagedRequest -Path $sourceBase -Session $Context.Source.Session)
+        $targetBoards = @()
+        if (-not $targetTeam.StartsWith('planned:')) {
+            $targetBase = Get-BoardsTeamPathInternal $Context.Target.Project $targetTeam '/_apis/work/boards'
+            $targetBoards = @(Invoke-AzDoPagedRequest -Path $targetBase -Session $Context.Target.Session)
+        }
+        foreach ($board in $sourceBoards) {
+            $matching = @($targetBoards | Where-Object { $_.name -eq $board.name })
+            if (-not $Context.DryRun -and $matching.Count -ne 1) { throw "Target team '$targetTeam' needs exactly one board named '$($board.name)'" }
+            foreach ($kind in @('columns','rows')) {
+                $part = $data.Clone(); $part.Kind = 'board'; $part.Part = $kind
+                $part.SourceBoard = $board; $part.TargetBoard = $matching | Select-Object -First 1
+                $items.Add(@{ Key = "$sourceTeam`:board:$($board.id):$kind"; Data = $part })
+            }
+        }
+    }
+    Invoke-MigrationItemsInternal $Context $Summary $items.ToArray() 'Invoke-MigrationTeamConfigureItemInternal'
+}
+
+function Invoke-MigrationTeamConfigureItemInternal {
+    param($Context, $Data, $Tracker)
+    $source = Get-BoardsTeamPathInternal $Context.Source.Project $Data.SourceTeam '/_apis/work'
+    $target = Get-BoardsTeamPathInternal $Context.Target.Project $Data.TargetTeam '/_apis/work'
+    switch ($Data.Kind) {
+        field_values {
+            $settings = Invoke-AzDoRequest -Path ($source + '/teamsettings/teamfieldvalues') -Session $Context.Source.Session
+            $values = @($settings.values | ForEach-Object {
+                @{ value = Resolve-MigrationLogicalPathInternal $Context $_.value areas; includeChildren = [bool]$_.includeChildren }
+            })
+            $body = @{ defaultValue = Resolve-MigrationLogicalPathInternal $Context $settings.defaultValue areas; values = $values }
+            if (-not $Context.DryRun) { Invoke-MigrationWriteInternal $Context $Tracker @{ Method = 'PATCH'; Path = $target + '/teamsettings/teamfieldvalues'; Body = $body } | Out-Null }
+        }
+        iterations {
+            $wanted = @(Invoke-AzDoPagedRequest -Path ($source + '/teamsettings/iterations') -Session $Context.Source.Session |
+                ForEach-Object { Resolve-MigrationIterationReferenceInternal $Context $Data $_ $Tracker } | Where-Object { $_ } | Select-Object -Unique)
+            if ($Context.DryRun) { return }
+            $existing = @(Invoke-AzDoPagedRequest -Path ($target + '/teamsettings/iterations') -Session $Context.Target.Session | ForEach-Object id)
+            foreach ($id in $wanted) {
+                if ($existing -notcontains $id) { Invoke-MigrationWriteInternal $Context $Tracker @{ Method = 'POST'; Path = $target + '/teamsettings/iterations'; Body = @{ id = $id } } | Out-Null }
+            }
+        }
+        settings {
+            $settings = Invoke-AzDoRequest -Path ($source + '/teamsettings') -Session $Context.Source.Session
+            $body = @{}
+            foreach ($key in @('backlogVisibilities','bugsBehavior','defaultIterationMacro','workingDays')) {
+                if ($null -ne $settings.$key) { $body[$key] = $settings.$key }
+            }
+            foreach ($key in @('backlogIteration','defaultIteration')) {
+                if (-not $settings.$key) { continue }
+                $id = Resolve-MigrationIterationReferenceInternal $Context $Data $settings.$key $Tracker
+                if ($id) { $body[$key] = $id }
+            }
+            if (-not $Context.DryRun -and $body.Count) { Invoke-MigrationWriteInternal $Context $Tracker @{ Method = 'PATCH'; Path = $target + '/teamsettings'; Body = $body } | Out-Null }
+        }
+        board {
+            $suffix = '/boards/' + (ConvertTo-AzDoSegment $Data.SourceBoard.id) + '/' + $Data.Part
+            $entries = @(Invoke-AzDoPagedRequest -Path ($source + $suffix) -Session $Context.Source.Session)
+            if ($Context.DryRun) { return }
+            $suffix = '/boards/' + (ConvertTo-AzDoSegment $Data.TargetBoard.id) + '/' + $Data.Part
+            $existing = @(Invoke-AzDoPagedRequest -Path ($target + $suffix) -Session $Context.Target.Session)
+            $body = @(foreach ($entry in $entries) {
+                $copy = ConvertTo-AzDoHashtable $entry
+                $copy.Remove('id')
+                $matching = @($existing | Where-Object { $_.name -eq $entry.name })
+                if ($matching.Count -gt 1) { throw "Ambiguous target board $($Data.Part) name '$($entry.name)'" }
+                if ($matching.Count) { $copy.id = $matching[0].id }
+                $copy
+            })
+            Invoke-MigrationWriteInternal $Context $Tracker @{ Method = 'PUT'; Path = $target + $suffix; Body = $body } | Out-Null
+        }
+    }
+}
