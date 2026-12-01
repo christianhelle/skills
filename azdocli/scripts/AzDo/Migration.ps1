@@ -3,8 +3,14 @@ $script:MigrationPhaseOrder = @(
     'work_items', 'wi_links', 'wi_attachments', 'wi_comments', 'prs', 'variable_groups',
     'service_connections', 'pipelines_yaml', 'pipelines_classic', 'test_plans', 'dashboards'
 )
-$script:MigrationPhaseHandlers = @{ process = 'Invoke-MigrationProcessPhaseInternal'; project = 'Invoke-MigrationProjectPhaseInternal' }
-$script:MigrationFidelity = @{ process = 'upstream export placeholder; process customizations are not imported'; project = 'recreated; compatible target process required' }
+$script:MigrationPhaseHandlers = @{
+    process = 'Invoke-MigrationProcessPhaseInternal'; project = 'Invoke-MigrationProjectPhaseInternal'
+    areas = 'Invoke-MigrationAreasPhaseInternal'; iterations = 'Invoke-MigrationIterationsPhaseInternal'
+}
+$script:MigrationFidelity = @{
+    process = 'upstream export placeholder; process customizations are not imported'; project = 'recreated; compatible target process required'
+    areas = 'recreated; existing paths reused'; iterations = 'recreated; existing paths reused without changing their dates'
+}
 
 function Get-MigrationNowInternal {
     [datetime]::UtcNow.ToString('yyyy-MM-ddTHH:mm:ssZ', [Globalization.CultureInfo]::InvariantCulture)

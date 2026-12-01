@@ -19,6 +19,43 @@ function Invoke-MigrationFixture {
     Invoke-AzDoMigrateProject -SourceProfile src -TargetProfile dst -Source Old -Target New -WarningAction SilentlyContinue @Options
 }
 
+Describe 'Migration classification paths' {
+    It 'reuses existing parents preserves literal Area names and maps iteration dates and identifiers' {
+        $out = Initialize-MigrationFixture
+        Add-Route $Server -Pattern '^/src/Old/_apis/wit/classificationnodes/areas\?' -Body @{ name = 'Old'; children = @(
+            @{ name = 'Web'; children = @(@{ name = 'API' }) }, @{ name = 'Area' }
+        ) }
+        Add-Route $Server -Pattern '^/dst/New/_apis/wit/classificationnodes/areas\?' -Body @{ name = 'New'; children = @(@{ name = 'Web' }) }
+        Add-Route $Server -Pattern '^/src/Old/_apis/wit/classificationnodes/iterations\?' -Body @{ name = 'Old'; children = @(
+            @{ name = 'S1'; attributes = @{ startDate = '2099-04-01T00:00:00Z'; finishDate = '2099-04-14T00:00:00Z' } }
+        ) }
+        Add-Route $Server -Pattern '^/dst/New/_apis/wit/classificationnodes/iterations\?' -Body @{ name = 'New'; identifier = 'root-guid' }
+        Add-Route $Server -Method POST -Pattern '/classificationnodes/areas/Web\?' -Body @{ id = 15; name = 'API' }
+        Add-Route $Server -Method POST -Pattern '/classificationnodes/areas\?' -Body @{ id = 16; name = 'Area' }
+        Add-Route $Server -Method POST -Pattern '/classificationnodes/iterations\?' -Body @{ id = 17; name = 'S1'; identifier = 'sprint-guid' }
+        $result = Invoke-MigrationFixture @{ Phases = 'areas,iterations'; OutputDir = $out; Yes = $true }
+        $writes = @(Get-Requests $Server -Method POST)
+        Assert-Equal 3 $writes.Count
+        Assert-Equal 'API' (Get-RequestJson $writes[0]).name
+        Assert-Equal 'Area' (Get-RequestJson $writes[1]).name
+        Assert-True ($writes[2].Body.Contains('2099-04-01T00:00:00Z'))
+        $state = ConvertFrom-Json ([IO.File]::ReadAllText($result.StatePath))
+        Assert-Equal 'New\Area' $state.id_maps.areas.'Old\Area'
+        Assert-Equal 'New\Web\API' $state.id_maps.areas.'Old\Web\API'
+        Assert-Equal 'sprint-guid' $state.id_maps.iteration_ids.'New\S1'
+    }
+
+    It 'enumerates a dry-run without target mutations and honors skipped phases' {
+        $out = Initialize-MigrationFixture
+        Add-Route $Server -Pattern '^/src/Old/_apis/wit/classificationnodes/areas\?' -Body @{ name = 'Old'; children = @(@{ name = 'New area' }) }
+        Add-Route $Server -Pattern '^/dst/New/_apis/wit/classificationnodes/areas\?' -Body @{ name = 'New' }
+        $result = Invoke-MigrationFixture @{ Phases = 'areas,iterations'; SkipPhases = 'iterations'; DryRun = $true; OutputDir = $out }
+        Assert-Equal 0 @(Get-Requests $Server | Where-Object Method -ne GET).Count
+        Assert-Equal 0 @(Get-Requests $Server -Pattern 'classificationnodes/iterations').Count
+        Assert-Equal 'done' @($result.Phases | Where-Object name -eq areas)[0].status
+    }
+}
+
 Describe 'Migration project creation' {
     It 'maps the compatible target process and waits for project creation before reporting success' {
         $out = Initialize-MigrationFixture -TargetMissing
