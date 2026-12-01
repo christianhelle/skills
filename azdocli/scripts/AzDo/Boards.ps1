@@ -633,3 +633,141 @@ function Remove-AzDoWorkItemLink {
     Update-BoardsWorkItemInternal $proj $number $ops | Out-Null
     Add-BoardsLinkDetailsInternal $proj $removed
 }
+
+function ConvertTo-BoardsHistoryLinksInternal {
+    param($Relations)
+    foreach ($relation in $Relations) {
+        $name = $relation.attributes.name
+        if (-not $name) { $name = $relation.rel }
+        $target = $relation.url
+        if ($relation.rel -ne 'Hyperlink' -and $target -match '/_apis/wit/workItems/(\d+)$') { $target = '#' + $Matches[1] }
+        [pscustomobject]@{ rel = $relation.rel; name = $name; target = $target }
+    }
+}
+
+function Get-AzDoWorkItemHistory {
+    <# .SYNOPSIS
+    Equivalent of: azdocli boards work-item history
+    #>
+    [CmdletBinding()]
+    param([Parameter(Mandatory)] [string] $Id, [string] $Project, [string[]] $Field, [ValidateRange(1, 2147483647)] [int] $Top)
+    $number = ConvertTo-BoardsIdInternal $Id
+    $proj = Resolve-AzDoProject $Project
+    $noise = @('System.Rev','System.ChangedDate','System.ChangedBy','System.AuthorizedDate','System.RevisedDate','System.Watermark','System.AuthorizedAs','System.PersonId','System.CommentCount')
+    $raw = @(Invoke-AzDoSkipPagedRequest -Path (Get-BoardsProjectPathInternal $proj "/_apis/wit/workItems/$number/updates") -PageSize 200)
+    $updates = @(
+        foreach ($update in $raw) {
+            $changes = @(
+                foreach ($property in $update.fields.PSObject.Properties) {
+                    if ($noise -contains $property.Name) { continue }
+                    $last = $property.Name.Split('.')[-1]
+                    $name = [regex]::Replace($last, '(?<=[a-z0-9])(?=[A-Z])', ' ')
+                    if ($Field -and -not @($Field | Where-Object { $_ -eq $property.Name -or $_.Replace(' ', '') -eq $last }).Count) { continue }
+                    $old = $property.Value.oldValue
+                    $new = $property.Value.newValue
+                    if (($null -eq $old -or $old -ceq '') -and ($null -eq $new -or $new -ceq '')) { continue }
+                    [pscustomobject]@{ field = $property.Name; name = $name; oldValue = $old; newValue = $new }
+                }
+            )
+            $added = @()
+            $removed = @()
+            if (-not $Field) {
+                $added = @(ConvertTo-BoardsHistoryLinksInternal $update.relations.added)
+                $removed = @(ConvertTo-BoardsHistoryLinksInternal $update.relations.removed)
+            }
+            if (-not $changes.Count -and -not $added.Count -and -not $removed.Count) { continue }
+            $date = $update.fields.'System.ChangedDate'.newValue
+            if (-not $date -and $update.revisedDate -and ([datetime]$update.revisedDate).Year -lt 9000) { $date = $update.revisedDate }
+            $author = $update.revisedBy.displayName
+            if (-not $author) {
+                $author = $update.fields.'System.ChangedBy'.newValue
+                if ($author.displayName) { $author = $author.displayName }
+            }
+            [pscustomobject]@{ rev = $update.rev; date = $date; changedBy = $author; changes = $changes; linksAdded = $added; linksRemoved = $removed }
+        }
+    )
+    $updates = @($updates | Sort-Object rev -Descending)
+    if ($Top) { $updates = @($updates | Select-Object -First $Top) }
+    [pscustomobject]@{ workItemId = $number; updates = $updates }
+}
+
+function Get-BoardsBacklogItemsInternal {
+    param([string] $Project, [string] $Team)
+    $response = Invoke-AzDoRequest -Path (Get-BoardsTeamPathInternal $Project $Team '/_apis/work/backlogs/Microsoft.RequirementCategory/workItems') -ApiVersion '7.1-preview.1'
+    $order = @($response.workItems | ForEach-Object { $_.target.id } | Where-Object { $null -ne $_ })
+    $items = @(Get-BoardsWorkItemBatchInternal $Project $order)
+    $finished = @{}
+    foreach ($type in @($items | ForEach-Object { $_.fields.'System.WorkItemType' } | Sort-Object -Unique)) {
+        foreach ($state in @(Get-BoardsStatesInternal $Project $type)) {
+            if ($state.category -in @('Completed', 'Removed')) { $finished["$type|$($state.name)"] = $true }
+        }
+    }
+    $byId = @{}
+    foreach ($item in $items) { $byId[[int]$item.id] = $item }
+    foreach ($id in $order) {
+        $item = $byId[[int]$id]
+        if (-not $item) { throw "Work item $id from the backlog is unavailable; cannot determine backlog order reliably" }
+        if (-not $finished["$($item.fields.'System.WorkItemType')|$($item.fields.'System.State')"]) { $item }
+    }
+}
+
+function Get-AzDoBacklog {
+    <# .SYNOPSIS
+    Equivalent of: azdocli boards backlog list
+    #>
+    [CmdletBinding()]
+    param([string] $Project, [string] $Team, [ValidateRange(1, 2147483647)] [int] $Top)
+    $proj = Resolve-AzDoProject $Project
+    $teamName = Resolve-BoardsTeamInternal $proj $Team
+    $items = @(Get-BoardsBacklogItemsInternal $proj $teamName)
+    if ($Top) { $items = @($items | Select-Object -First $Top) }
+    $position = 0
+    $rows = @(
+        foreach ($item in $items) {
+            $position++
+            $details = ConvertTo-BoardsWorkItemInternal $item
+            [pscustomobject]@{ position = $position; id = $details.id; type = $details.WorkItemType; state = $details.State; effort = $details.Effort; assignedTo = $details.AssignedTo; title = $details.Title; workItem = $details }
+        }
+    )
+    [pscustomobject]@{ team = $teamName; workItems = $rows }
+}
+
+function Move-AzDoWorkItem {
+    <# .SYNOPSIS
+    Equivalent of: azdocli boards work-item move
+    #>
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)] [ValidateRange(1, 2147483647)] [int] $Id, [switch] $Top,
+        [ValidateRange(1, 2147483647)] [int] $Before, [ValidateRange(1, 2147483647)] [int] $After,
+        [string] $Team, [string] $Project
+    )
+    $chosen = @(@($Top.IsPresent, $PSBoundParameters.ContainsKey('Before'), $PSBoundParameters.ContainsKey('After')) | Where-Object { $_ })
+    if ($chosen.Count -ne 1) { throw 'Exactly one of -Top, -Before or -After is required' }
+    $target = $Before
+    if ($After) { $target = $After }
+    if ($target -eq $Id) { throw "Cannot move work item $Id relative to itself" }
+    $proj = Resolve-AzDoProject $Project
+    $teamName = Resolve-BoardsTeamInternal $proj $Team
+    $order = @((Get-BoardsBacklogItemsInternal $proj $teamName).id)
+    foreach ($itemId in @($Id, $target)) {
+        if ($itemId -and $order -notcontains $itemId) { throw "Work item $itemId is not on the backlog" }
+    }
+    $others = @($order | Where-Object { $_ -ne $Id })
+    $index = 0
+    if ($target) {
+        $index = [array]::IndexOf($others, $target)
+        if ($After) { $index++ }
+    }
+    $previous = 0
+    $next = 0
+    if ($index -gt 0) { $previous = $others[$index - 1] }
+    if ($index -lt $others.Count) { $next = $others[$index] }
+    $body = @{ ids = @($Id); previousId = $previous; nextId = $next; parentId = 0 }
+    Invoke-AzDoRequest -Method PATCH -Path (Get-BoardsTeamPathInternal $proj $teamName '/_apis/work/workitemsorder') -Body $body -ApiVersion '7.1-preview.1' | Out-Null
+    $observed = @(Get-BoardsBacklogItemsInternal $proj $teamName)
+    for ($i = 0; $i -lt $observed.Count; $i++) {
+        if ($observed[$i].id -eq $Id) { return [pscustomobject]@{ team = $teamName; position = $i + 1; total = $observed.Count; workItem = ConvertTo-BoardsWorkItemInternal $observed[$i] } }
+    }
+    throw "Work item $Id was reordered but is no longer on the backlog; inspect before retrying"
+}

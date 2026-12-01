@@ -5,6 +5,72 @@ function Add-BoardsTestItem {
     Add-Route $Server -Pattern "/_apis/wit/workitems/$Id\?" -Body $item
 }
 
+function Set-BoardsBacklogFixture {
+    Add-Route $Server -Pattern '/_apis/projects/proj\?' -Body @{ defaultTeam = @{ name = 'proj Team' } }
+    Add-Route $Server -Pattern '/backlogs/Microsoft.RequirementCategory/workItems\?' -Body @{ workItems = @(@{ target = @{ id = 1 } }, @{ target = @{ id = 3 } }, @{ target = @{ id = 2 } }) }
+    Add-Route $Server -Pattern '/wit/workitems\?' -Body @{ value = @(
+        @{ id = 1; fields = @{ 'System.WorkItemType' = 'User Story'; 'System.State' = 'New' } },
+        @{ id = 2; fields = @{ 'System.WorkItemType' = 'User Story'; 'System.State' = 'Closed' } },
+        @{ id = 3; fields = @{ 'System.WorkItemType' = 'User Story'; 'System.State' = 'Active'; 'Microsoft.VSTS.Scheduling.StoryPoints' = 5 } }
+    ) }
+    Add-Route $Server -Pattern '/workitemtypes/User Story/states\?' -Body @{ value = @(@{ name = 'Closed'; category = 'Completed' }) }
+}
+
+Describe 'Work item history and backlog ordering' {
+    It 'shows meaningful history newest first and filters by readable or reference field names' {
+        Reset-Test
+        $org = (Get-AzDoContext).Organization
+        Add-Route $Server -Pattern '/workItems/40/updates\?' -Body @{ value = @(
+            @{ rev = 1; revisedBy = @{ displayName = 'Ann' }; fields = @{ 'System.State' = @{ newValue = 'New' }; 'System.Rev' = @{ newValue = 1 }; 'System.ChangedDate' = @{ newValue = '2026-01-01T09:00:00Z' } } },
+            @{ rev = 2; revisedBy = @{ displayName = 'Bo' }; revisedDate = '9999-01-01T00:00:00Z'; fields = @{ 'Microsoft.VSTS.Scheduling.RemainingWork' = @{ oldValue = 4; newValue = 2 } }; relations = @{ added = @(@{ rel = 'System.LinkTypes.Hierarchy-Reverse'; url = "$org/_apis/wit/workItems/41"; attributes = @{ name = 'Parent' } }) } },
+            @{ rev = 3; fields = @{ 'System.Watermark' = @{ newValue = 5 } } }
+        ) }
+        $history = Get-AzDoWorkItemHistory -Id 40
+        Assert-Equal '2,1' (($history.updates | ForEach-Object rev) -join ',')
+        Assert-Equal 'Remaining Work' $history.updates[0].changes[0].name
+        Assert-Equal 'Bo' $history.updates[0].changedBy
+        Assert-True ($null -eq $history.updates[0].date)
+        Assert-Equal '#41' $history.updates[0].linksAdded[0].target
+        Assert-Equal 'System.State' $history.updates[1].changes[0].field
+        Assert-Equal '2026-01-01T09' (([datetime]$history.updates[1].date).ToUniversalTime().ToString('yyyy-MM-ddTHH'))
+        Assert-Equal 1 @((Get-AzDoWorkItemHistory -Id 40 -Field state).updates)[0].rev
+        Assert-Equal 2 @((Get-AzDoWorkItemHistory -Id 40 -Field 'remaining work' -Top 1).updates)[0].rev
+        Assert-Equal 0 @((Get-AzDoWorkItemHistory -Id 40 -Field state).updates)[0].linksAdded.Count
+    }
+
+    It 'restores backlog order after batch reads and excludes process-completed states' {
+        Reset-Test
+        Set-BoardsBacklogFixture
+        $backlog = Get-AzDoBacklog
+        Assert-Equal 'proj Team' $backlog.team
+        Assert-Equal '1,3' (($backlog.workItems | ForEach-Object id) -join ',')
+        Assert-Equal 2 $backlog.workItems[1].position
+        Assert-Equal 5 $backlog.workItems[1].effort
+        Assert-Equal 1 @((Get-AzDoBacklog -Top 1).workItems).Count
+    }
+
+    It 'moves between neighbours and reports the observed new position instead of guessing it' {
+        Reset-Test
+        Set-BoardsBacklogFixture
+        Add-Route $Server -Pattern '/backlogs/Microsoft.RequirementCategory/workItems\?' -Times 1 -Body @{ workItems = @(@{ target = @{ id = 3 } }, @{ target = @{ id = 1 } }) }
+        Add-Route $Server -Method PATCH -Pattern '/workitemsorder\?' -Body @{ value = @() }
+        $moved = Move-AzDoWorkItem -Id 3 -After 1
+        Assert-Equal 2 $moved.position
+        $body = Get-RequestJson (Get-Requests $Server -Method PATCH)[0]
+        Assert-Equal 1 $body.previousId
+        Assert-Equal 0 $body.nextId
+        Move-AzDoWorkItem -Id 3 -Top | Out-Null
+        Move-AzDoWorkItem -Id 3 -Before 1 | Out-Null
+        $bodies = @(Get-Requests $Server -Method PATCH | ForEach-Object { Get-RequestJson $_ })
+        Assert-Equal 0 $bodies[1].previousId
+        Assert-Equal 1 $bodies[1].nextId
+        Assert-Equal 1 $bodies[2].nextId
+        Assert-Throws { Move-AzDoWorkItem -Id 3 -Top -After 1 } -Like '*Exactly one*'
+        Assert-Throws { Move-AzDoWorkItem -Id 3 -After 3 } -Like '*relative to itself*'
+        Assert-Throws { Move-AzDoWorkItem -Id 3 -After 9 } -Like '*not on the backlog*'
+    }
+}
+
 Describe 'Work item creation' {
     It 'resolves process effort and current sprint while preserving explicit fields and parent links' {
         Reset-Test
