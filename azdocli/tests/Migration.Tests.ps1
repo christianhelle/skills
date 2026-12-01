@@ -71,6 +71,67 @@ Describe 'Migration repositories' {
 }
 
 Describe 'Migration work items' {
+    It 'uploads large attachments in bounded chunks and removes the local download' {
+        $out = Initialize-MigrationFixture
+        $sourceId = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'
+        $targetId = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb'
+        $sourceUrl = "$($Server.BaseUrl)/src/_apis/wit/attachments/$sourceId`?fileName=large.bin"
+        $targetUrl = "$($Server.BaseUrl)/dst/_apis/wit/attachments/$targetId`?fileName=large.bin"
+        $bytes = New-Object byte[] (4MB + 3)
+        $bytes[0] = 11; $bytes[4MB - 1] = 22; $bytes[4MB] = 33; $bytes[4MB + 2] = 44
+        Add-Route $Server -Method POST -Pattern '^/src/Old/_apis/wit/wiql\?' -Body @{ workItems = @(@{ id = 1 }) }
+        Add-Route $Server -Pattern '^/src/Old/_apis/wit/workitems/1\?' -Body @{
+            id = 1; fields = @{ 'System.WorkItemType' = 'Task'; 'System.Title' = 'One' }
+            relations = @(@{ rel = 'AttachedFile'; url = $sourceUrl; attributes = @{ name = 'large.bin' } })
+        }
+        Add-Route $Server -Pattern '^/src/Old/_apis/wit/workitems/1/updates\?' -Body @{ value = @() }
+        Add-Route $Server -Pattern "^/src/_apis/wit/attachments/$sourceId\?" -Bytes $bytes -ContentType 'application/octet-stream'
+        Add-Route $Server -Method POST -Pattern '^/dst/New/_apis/wit/workitems/\$Task\?' -Body @{ id = 101 }
+        Add-Route $Server -Method POST -Pattern '^/dst/New/_apis/wit/attachments\?' -Body @{ id = $targetId; url = $targetUrl }
+        Add-Route $Server -Method PUT -Pattern "^/dst/New/_apis/wit/attachments/$targetId\?" -Body @{ id = $targetId; url = $targetUrl }
+        Add-Route $Server -Pattern '^/dst/New/_apis/wit/workitems/101\?' -Body @{ id = 101; rev = 1; fields = @{}; relations = @() }
+        Add-Route $Server -Method PATCH -Pattern '^/dst/New/_apis/wit/workitems/101\?' -Body @{ id = 101 }
+        $result = Invoke-MigrationFixture @{ Phases = 'work_items,wi_attachments'; OutputDir = $out; Yes = $true }
+        $start = @(Get-Requests $Server -Method POST -Pattern '/attachments\?')
+        Assert-Equal 1 $start.Count
+        Assert-True ($start[0].PathAndQuery -match 'uploadType=chunked')
+        $chunks = @(Get-Requests $Server -Method PUT -Pattern '/attachments/')
+        Assert-Equal 2 $chunks.Count
+        Assert-Equal 'bytes 0-4194303/4194307' $chunks[0].Headers['Content-Range']
+        Assert-Equal 'bytes 4194304-4194306/4194307' $chunks[1].Headers['Content-Range']
+        Assert-Equal 11 $chunks[0].BodyBytes[0]
+        Assert-Equal 22 $chunks[0].BodyBytes[4MB - 1]
+        Assert-Equal '33,0,44' ($chunks[1].BodyBytes -join ',')
+        Assert-Equal 0 @(Get-ChildItem -LiteralPath $result.OutputDirectory -Filter 'attachment-*.tmp').Count
+    }
+
+    It 'does not replay an uncertain chunk upload or leave the local download behind' {
+        $out = Initialize-MigrationFixture
+        $sourceId = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'
+        $targetId = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb'
+        $sourceUrl = "$($Server.BaseUrl)/src/_apis/wit/attachments/$sourceId`?fileName=large.bin"
+        $targetUrl = "$($Server.BaseUrl)/dst/_apis/wit/attachments/$targetId`?fileName=large.bin"
+        Add-Route $Server -Method POST -Pattern '^/src/Old/_apis/wit/wiql\?' -Body @{ workItems = @(@{ id = 1 }) }
+        Add-Route $Server -Pattern '^/src/Old/_apis/wit/workitems/1\?' -Body @{
+            id = 1; fields = @{ 'System.WorkItemType' = 'Task'; 'System.Title' = 'One' }
+            relations = @(@{ rel = 'AttachedFile'; url = $sourceUrl; attributes = @{ name = 'large.bin' } })
+        }
+        Add-Route $Server -Pattern '^/src/Old/_apis/wit/workitems/1/updates\?' -Body @{ value = @() }
+        Add-Route $Server -Pattern "^/src/_apis/wit/attachments/$sourceId\?" -Bytes (New-Object byte[] (4MB + 1)) -ContentType 'application/octet-stream'
+        Add-Route $Server -Method POST -Pattern '^/dst/New/_apis/wit/workitems/\$Task\?' -Body @{ id = 101 }
+        Add-Route $Server -Method POST -Pattern '^/dst/New/_apis/wit/attachments\?' -Body @{ id = $targetId; url = $targetUrl }
+        Add-Route $Server -Method PUT -Pattern "^/dst/New/_apis/wit/attachments/$targetId\?" -Status 500 -Body @{ message = 'unknown upload outcome' }
+        Assert-Throws { Invoke-MigrationFixture @{ Phases = 'work_items,wi_attachments'; OutputDir = $out; Yes = $true } } -Like '*finished with errors*'
+        $directory = Join-Path $out 'Old'
+        $state = ConvertFrom-Json ([IO.File]::ReadAllText((Join-Path $directory 'report.json')))
+        Assert-True ($null -ne $state.pending_creations.PSObject.Properties["wi_attachments:upload:$sourceId"])
+        Assert-Equal 0 @(Get-ChildItem -LiteralPath $directory -Filter 'attachment-*.tmp').Count
+        Assert-Throws { Invoke-MigrationFixture @{ Phases = 'wi_attachments'; OutputDir = $out; Yes = $true; Resume = $true } } -Like '*finished with errors*'
+        Assert-Equal 1 @(Get-Requests $Server -Method POST -Pattern '/attachments\?').Count
+        Assert-Equal 1 @(Get-Requests $Server -Method PUT -Pattern '/attachments/').Count
+        Assert-Equal 0 @(Get-Requests $Server -Method PATCH -Pattern '/workitems/').Count
+    }
+
     It 'does not copy comments after a selected attachment migration fails' {
         $out = Initialize-MigrationFixture
         $attachment = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'

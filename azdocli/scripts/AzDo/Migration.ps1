@@ -28,7 +28,7 @@ $script:MigrationFidelity = @{
     work_items = 'latest revision recreated; identities are text and history is summarized, not replayed'
     wi_links = 'internal links remapped; external or unmigrated links skipped with warnings'
     wi_comments = 'reposted in order with original author and date annotations; deleted comments omitted'
-    wi_attachments = 'uploaded and linked; supported rich text attachment references remapped'
+    wi_attachments = 'streamed and chunked; supported inline references remapped; HTML responses refused'
     repos = 'all Git refs copied to empty targets without deletion; Git LFS objects are not migrated'
 }
 $script:MigrationDependencies = @{

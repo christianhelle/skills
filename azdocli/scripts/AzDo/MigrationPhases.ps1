@@ -424,14 +424,51 @@ function Invoke-MigrationWorkItemAttachmentsPhaseInternal {
 function Invoke-MigrationAttachmentUploadItemInternal {
     param($Context, $Data, $Tracker)
     if ($Context.DryRun) { Add-MigrationMapInternal $Tracker work_item_attachments $Data.Id ('planned:' + $Data.Id); return }
-    [byte[]]$bytes = Invoke-AzDoRequest -Url $Data.Url -Query @{ download = $true } -AsBytes -Session $Context.Source.Session
-    $path = (ConvertTo-AzDoSegment $Context.Target.Project) + '/_apis/wit/attachments'
-    $uploaded = Invoke-MigrationWriteInternal $Context $Tracker @{
-        Method = 'POST'; Path = $path; Query = @{ fileName = $Data.Name }; RawBody = $bytes
-    }
-    $id = Get-MigrationAttachmentIdInternal $Context.Target $uploaded.url
-    if (-not $id -or $id -ne $uploaded.id) { throw 'Target attachment response did not contain matching ID and URL' }
-    Add-MigrationMapInternal $Tracker work_item_attachments $Data.Id $uploaded.url
+    $temporary = Join-Path $Context.ProjectDir ('attachment-' + [guid]::NewGuid().ToString('N') + '.tmp')
+    $created = [IO.File]::Open($temporary, [IO.FileMode]::CreateNew, [IO.FileAccess]::Write, [IO.FileShare]::None)
+    $created.Dispose()
+    try {
+        $download = Invoke-AzDoRequest -Url $Data.Url -Query @{ download = $true } -OutFile $temporary -IncludeHeaders -Session $Context.Source.Session
+        if ($download.Headers['content-type'] -like 'text/html*') { throw 'The attachment download returned HTML; refusing a possible sign-in page' }
+        $length = (Get-Item -LiteralPath $temporary).Length
+        $path = (ConvertTo-AzDoSegment $Context.Target.Project) + '/_apis/wit/attachments'
+        if ($length -le 4MB) {
+            $uploaded = Invoke-MigrationWriteInternal $Context $Tracker @{
+                Method = 'POST'; Path = $path; Query = @{ fileName = $Data.Name }; RawBody = [IO.File]::ReadAllBytes($temporary)
+            }
+        } else {
+            $uploaded = Invoke-MigrationWriteInternal $Context $Tracker @{
+                Method = 'POST'; Path = $path; Query = @{ fileName = $Data.Name; uploadType = 'chunked' }; RawBody = [byte[]]@()
+            }
+        }
+        $id = Get-MigrationAttachmentIdInternal $Context.Target $uploaded.url
+        if (-not $id -or $id -ne $uploaded.id) { throw 'Target attachment response did not contain matching ID and URL' }
+        if ($length -gt 4MB) {
+            $stream = [IO.File]::OpenRead($temporary)
+            try {
+                [long]$offset = 0
+                while ($offset -lt $length) {
+                    $count = [int][Math]::Min(4MB, $length - $offset)
+                    $chunk = New-Object byte[] $count
+                    $read = 0
+                    while ($read -lt $count) {
+                        $n = $stream.Read($chunk, $read, $count - $read)
+                        if (-not $n) { throw 'The local attachment download changed during upload' }
+                        $read += $n
+                    }
+                    $end = $offset + $count - 1
+                    $result = Invoke-MigrationWriteInternal $Context $Tracker @{
+                        Method = 'PUT'; Path = "$path/$id"; RawBody = $chunk
+                        Headers = @{ 'Content-Range' = "bytes $offset-$end/$length" }
+                    }
+                    if ($result.id -and $result.id -ne $id) { throw 'Target attachment chunk response returned a different ID' }
+                    $offset += $count
+                }
+                if ($stream.ReadByte() -ne -1) { throw 'The local attachment download changed during upload' }
+            } finally { $stream.Dispose() }
+        }
+        Add-MigrationMapInternal $Tracker work_item_attachments $Data.Id $uploaded.url
+    } finally { Remove-Item -LiteralPath $temporary -Force -ErrorAction Stop }
 }
 
 function Invoke-MigrationAttachmentLinkItemInternal {
