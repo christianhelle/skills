@@ -20,6 +20,58 @@ function Invoke-MigrationFixture {
 }
 
 Describe 'Migration work items' {
+    It 'does not duplicate a target link returned without its optional project segment' {
+        $out = Initialize-MigrationFixture
+        $src = "$($Server.BaseUrl)/src"
+        $dst = "$($Server.BaseUrl)/dst"
+        Add-Route $Server -Method POST -Pattern '^/src/Old/_apis/wit/wiql\?' -Body @{ workItems = @(@{ id = 1 }, @{ id = 2 }) }
+        Add-Route $Server -Pattern '^/src/Old/_apis/wit/workitems/1\?' -Body @{ id = 1; fields = @{
+            'System.WorkItemType' = 'Task'; 'System.Title' = 'One'
+        }; relations = @(@{ rel = 'System.LinkTypes.Related'; url = "$src/_apis/wit/workItems/2" }) }
+        Add-Route $Server -Pattern '^/src/Old/_apis/wit/workitems/2\?' -Body @{ id = 2; fields = @{ 'System.WorkItemType' = 'Task'; 'System.Title' = 'Two' }; relations = @() }
+        Add-Route $Server -Pattern '^/src/Old/_apis/wit/workitems/\d+/updates\?' -Body @{ value = @() }
+        Add-Route $Server -Method POST -Pattern '^/dst/New/_apis/wit/workitems/\$Task\?' -Body @{ id = 102 }
+        Add-Route $Server -Method POST -Pattern '^/dst/New/_apis/wit/workitems/\$Task\?' -Body @{ id = 101 } -Times 1
+        Invoke-MigrationFixture @{ Phases = 'work_items'; OutputDir = $out; Yes = $true } | Out-Null
+        Add-Route $Server -Pattern '^/dst/New/_apis/wit/workitems/101\?' -Body @{ id = 101; relations = @(
+            @{ rel = 'System.LinkTypes.Related'; url = "$dst/_apis/wit/workItems/102" }
+        ) }
+        $result = Invoke-MigrationFixture @{ Phases = 'wi_links'; OutputDir = $out; Yes = $true; Resume = $true }
+        Assert-Equal 'done' @($result.Phases | Where-Object name -eq wi_links)[0].status
+        Assert-Equal 0 @(Get-Requests $Server -Method PATCH).Count
+    }
+
+    It 'maps internal links once and warns rather than linking external organizations' {
+        $out = Initialize-MigrationFixture
+        $src = "$($Server.BaseUrl)/src"
+        $dst = "$($Server.BaseUrl)/dst"
+        Add-Route $Server -Method POST -Pattern '^/src/Old/_apis/wit/wiql\?' -Body @{ queryType = 'flat'; workItems = @(@{ id = 1 }, @{ id = 2 }) }
+        Add-Route $Server -Pattern '^/src/Old/_apis/wit/workitems/1\?' -Body @{ id = 1; fields = @{
+            'System.WorkItemType' = 'Task'; 'System.Title' = 'One'
+        }; relations = @(
+            @{ rel = 'System.LinkTypes.Related'; url = "$src/_apis/wit/workItems/2"; attributes = @{ comment = 'dependency' } },
+            @{ rel = 'System.LinkTypes.Related'; url = "$src/_apis/wit/workItems/2"; attributes = @{ comment = 'dependency' } },
+            @{ rel = 'System.LinkTypes.Related'; url = "$($Server.BaseUrl)/different-org/_apis/wit/workItems/2" },
+            @{ rel = 'System.LinkTypes.Related'; url = "$src/_apis/wit/workItems/99" }
+        ) }
+        Add-Route $Server -Pattern '^/src/Old/_apis/wit/workitems/2\?' -Body @{ id = 2; fields = @{ 'System.WorkItemType' = 'Task'; 'System.Title' = 'Two' }; relations = @() }
+        Add-Route $Server -Pattern '^/src/Old/_apis/wit/workitems/\d+/updates\?' -Body @{ value = @() }
+        Add-Route $Server -Method POST -Pattern '^/dst/New/_apis/wit/workitems/\$Task\?' -Body @{ id = 102 }
+        Add-Route $Server -Method POST -Pattern '^/dst/New/_apis/wit/workitems/\$Task\?' -Body @{ id = 101 } -Times 1
+        Add-Route $Server -Pattern '^/dst/New/_apis/wit/workitems/101\?' -Body @{ id = 101; relations = @(@{ rel = 'Other'; url = "$dst/_apis/wit/workItems/999" }) }
+        Add-Route $Server -Method PATCH -Pattern '^/dst/New/_apis/wit/workitems/101\?' -Body @{ id = 101 }
+        $result = Invoke-MigrationFixture @{ Phases = 'work_items,wi_links'; OutputDir = $out; Yes = $true }
+        $writes = @(Get-Requests $Server -Method PATCH -Pattern '^/dst/New/_apis/wit/workitems/')
+        Assert-Equal 1 $writes.Count
+        $ops = Get-RequestJson $writes[0]
+        Assert-Equal 1 @($ops).Count
+        Assert-Equal "$dst/New/_apis/wit/workItems/102" $ops[0].value.url
+        Assert-Equal 'dependency' $ops[0].value.attributes.comment
+        $phase = @($result.Phases | Where-Object name -eq wi_links)[0]
+        Assert-Equal 2 @($phase.warnings | Where-Object { $_ -like '*skipped*' }).Count
+        Assert-Equal 2 $phase.items_done
+    }
+
     It 'creates latest work item revisions with mapped paths and escaped history annotations' {
         $out = Initialize-MigrationFixture
         Add-Route $Server -Pattern '^/src/Old/_apis/wit/classificationnodes/areas\?' -Body @{ name = 'Old'; children = @(@{ name = 'Web' }) }

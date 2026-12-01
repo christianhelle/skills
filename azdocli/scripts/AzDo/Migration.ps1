@@ -12,6 +12,7 @@ $script:MigrationPhaseHandlers = @{
     test_plans = 'Invoke-MigrationTestPlansPhaseInternal'
     dashboards = 'Invoke-MigrationDashboardsPhaseInternal'
     work_items = 'Invoke-MigrationWorkItemsPhaseInternal'
+    wi_links = 'Invoke-MigrationWorkItemLinksPhaseInternal'
 }
 $script:MigrationFidelity = @{
     process = 'upstream export placeholder; process customizations are not imported'; project = 'recreated; compatible target process required'
@@ -22,8 +23,12 @@ $script:MigrationFidelity = @{
     test_plans = 'export-only; plans suites and test cases; manual import required'
     dashboards = 'export-only; team dashboards and widget settings; manual import required'
     work_items = 'latest revision recreated; identities are text and history is summarized, not replayed'
+    wi_links = 'internal links remapped; external or unmigrated links skipped with warnings'
 }
-$script:MigrationDependencies = @{ teams_configure = @{ Phase = 'teams_create'; Map = 'teams' } }
+$script:MigrationDependencies = @{
+    teams_configure = @{ Phase = 'teams_create'; Map = 'teams' }
+    wi_links = @{ Phase = 'work_items'; Map = 'work_items' }
+}
 
 function Get-MigrationNowInternal {
     [datetime]::UtcNow.ToString('yyyy-MM-ddTHH:mm:ssZ', [Globalization.CultureInfo]::InvariantCulture)

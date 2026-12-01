@@ -302,6 +302,66 @@ function Invoke-MigrationWorkItemItemInternal {
     Add-MigrationMapInternal $Tracker work_items ([string]$Data) ([string](ConvertTo-BoardsIdInternal $created.id))
 }
 
+function Get-MigrationWorkItemMapItemsInternal {
+    param($Context)
+    $map = $Context.State.id_maps.work_items
+    if (-not $map) { return }
+    foreach ($key in @($map.Keys | Sort-Object { [int]$_ })) {
+        @{ Key = [string]$key; Data = @{ SourceId = (ConvertTo-BoardsIdInternal $key); TargetId = $map[$key] } }
+    }
+}
+
+function Get-MigrationLinkIdInternal {
+    param($Connection, [string] $Url)
+    $uri = $null
+    if (-not [uri]::TryCreate($Url, [UriKind]::Absolute, [ref]$uri)) { return }
+    $org = [uri]$Connection.Organization
+    if ($uri.GetLeftPart([UriPartial]::Authority) -ne $org.GetLeftPart([UriPartial]::Authority)) { return }
+    if (-not $uri.AbsolutePath.StartsWith($org.AbsolutePath.TrimEnd('/') + '/', [StringComparison]::OrdinalIgnoreCase)) { return }
+    $match = [regex]::Match($uri.AbsolutePath, '/_apis/wit/workitems/(\d+)/?$', [Text.RegularExpressions.RegexOptions]::IgnoreCase)
+    if ($match.Success) { return $match.Groups[1].Value }
+}
+
+function Invoke-MigrationWorkItemLinksPhaseInternal {
+    param($Context, $Summary)
+    $items = @(Get-MigrationWorkItemMapItemsInternal $Context)
+    Invoke-MigrationItemsInternal $Context $Summary $items 'Invoke-MigrationWorkItemLinkItemInternal'
+}
+
+function Invoke-MigrationWorkItemLinkItemInternal {
+    param($Context, $Data, $Tracker)
+    $source = (ConvertTo-AzDoSegment $Context.Source.Project) + "/_apis/wit/workitems/$($Data.SourceId)"
+    $item = Invoke-AzDoRequest -Path $source -Query @{ '$expand' = 'Relations' } -Session $Context.Source.Session
+    $wanted = @{}
+    foreach ($relation in $item.relations) {
+        if ($relation.rel -notlike 'System.LinkTypes.*') { continue }
+        $linked = Get-MigrationLinkIdInternal $Context.Source $relation.url
+        $targetId = $null
+        if ($linked) { $targetId = $Context.State.id_maps.work_items[$linked] }
+        if (-not $linked -or -not $targetId) {
+            $Tracker.Warnings += "Work item $($Data.SourceId) link '$($relation.rel)' to '$($relation.url)' skipped: external or unmigrated work item"
+            continue
+        }
+        $url = $Context.Target.Organization.TrimEnd('/') + '/' + (ConvertTo-AzDoSegment $Context.Target.Project) + '/_apis/wit/workItems/' + $targetId
+        $attrs = @{}
+        foreach ($name in @('comment','isLocked')) {
+            if ($null -ne $relation.attributes.$name) { $attrs[$name] = $relation.attributes.$name }
+        }
+        $wanted["$($relation.rel)|$targetId"] = @{ rel = $relation.rel; url = $url; attributes = $attrs }
+    }
+    if (-not $wanted.Count -or $Context.DryRun) { return }
+    $targetId = ConvertTo-BoardsIdInternal $Data.TargetId
+    $target = (ConvertTo-AzDoSegment $Context.Target.Project) + "/_apis/wit/workitems/$targetId"
+    $current = Invoke-AzDoRequest -Path $target -Query @{ '$expand' = 'Relations' } -Session $Context.Target.Session
+    foreach ($relation in $current.relations) {
+        $linked = Get-MigrationLinkIdInternal $Context.Target $relation.url
+        if ($linked) { $wanted.Remove("$($relation.rel)|$linked") }
+    }
+    if (-not $wanted.Count) { return }
+    $ops = @($wanted.Values | ForEach-Object { @{ op = 'add'; path = '/relations/-'; value = $_ } })
+    Invoke-MigrationWriteInternal $Context $Tracker @{ Method = 'PATCH'; Path = $target; JsonPatch = $true; Body = $ops } | Out-Null
+}
+
 function Invoke-MigrationDashboardsPhaseInternal {
     param($Context, $Summary)
     $teams = @(Get-MigrationTeamsInternal $Context.Source)
