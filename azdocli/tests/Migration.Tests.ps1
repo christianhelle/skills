@@ -11,7 +11,7 @@ function Initialize-MigrationFixture {
     if ($TargetMissing) { $targets = @() }
     Add-Route $Server -Pattern '^/dst/_apis/projects\?' -Body @{ value = $targets }
     $Server.State.Requests.Clear()
-    Join-Path (New-TestHome) 'migration'
+    Join-Path $env:AZDO_PWSH_HOME ('migration-' + [guid]::NewGuid().ToString('N'))
 }
 
 function Invoke-MigrationFixture {
