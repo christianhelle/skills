@@ -141,6 +141,15 @@ Describe 'Transport' {
         Assert-Equal 0 $request.BodyBytes.Length
     }
 
+    It 'includes blob compression metadata alongside downloaded bytes' {
+        Reset-Test
+        Add-Route $Server -Pattern 'compressed' -Headers @{ 'Content-Encoding' = 'xpress' } -Bytes ([byte[]](9, 8, 7))
+        $response = Invoke-AzDoRequest -Path 'compressed' -AsBytes -IncludeHeaders
+        Assert-Equal 'xpress' $response.Headers['content-encoding']
+        Assert-Equal 3 $response.Data.Length
+        Assert-Equal 9 $response.Data[0]
+    }
+
     It 'resolves @me, identity IDs and emails' {
         Reset-Test
         Add-Route $Server -Pattern '^/org/_apis/identities\?.*filterValue=alice@example.com' -Body @{ value = @(@{ id = 'aaaa'; providerDisplayName = 'Alice' }) }

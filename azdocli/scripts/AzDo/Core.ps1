@@ -407,6 +407,9 @@ function Invoke-AzDoRequest {
 
     $responseHeaders = @{}
     foreach ($h in $response.Headers) { $responseHeaders[$h.Key.ToLowerInvariant()] = ($h.Value -join ',') }
+    if ($response.Content) {
+        foreach ($h in $response.Content.Headers) { $responseHeaders[$h.Key.ToLowerInvariant()] = ($h.Value -join ',') }
+    }
     try {
         if ($OutFile) {
             $dir = Split-Path -Parent $OutFile
