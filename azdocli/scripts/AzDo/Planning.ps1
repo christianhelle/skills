@@ -507,4 +507,59 @@ function Get-AzDoSprintCapacity {
             left = Round-PlanningHoursInternal ($totalCapacity - $totalAssigned)
         }
     }
+
+}
+
+function ConvertTo-PlanningDaysOffInternal {
+        param([string[]] $DayOff)
+        foreach ($value in $DayOff) {
+            $parts = $value.Trim() -split '\.\.', 2
+            $start = ConvertTo-PlanningDateInternal $parts[0].Trim()
+            $end = ConvertTo-PlanningDateInternal $parts[-1].Trim()
+            if ($end -lt $start) { throw "'$value' ends before it starts" }
+            @{ start = Format-PlanningApiDateInternal $start; end = Format-PlanningApiDateInternal $end }
+        }
+    }
+
+    function Get-PlanningCapacityAfterWriteInternal {
+        param([string] $Team, [string] $Project)
+        try { Get-AzDoSprintCapacity -Team $Team -Project $Project }
+        catch { throw "The capacity change was saved, but reading the refreshed summary failed: $($_.Exception.Message). Inspect the current settings before retrying." }
+    }
+
+    function Set-AzDoSprintCapacity {
+        <# .SYNOPSIS
+        Equivalent of: azdocli boards sprint set-capacity
+        #>
+        [CmdletBinding()]
+        param(
+            [Parameter(Mandatory)] [string] $Member, [double] $PerDay,
+            [string] $Activity, [string[]] $DayOff, [string] $Team, [string] $Project
+        )
+        $hasHours = $PSBoundParameters.ContainsKey('PerDay')
+        $hasDays = $PSBoundParameters.ContainsKey('DayOff')
+        if (-not $hasHours -and -not $hasDays) { throw 'Provide -PerDay or -DayOff' }
+        if ($PSBoundParameters.ContainsKey('Activity') -and -not $hasHours) { throw '-Activity requires -PerDay' }
+        if ($hasHours -and ([double]::IsNaN($PerDay) -or [double]::IsInfinity($PerDay) -or $PerDay -lt 0 -or $PerDay -gt 24)) { throw '-PerDay must be a finite number from 0 to 24' }
+        $ranges = @(ConvertTo-PlanningDaysOffInternal $DayOff)
+        $proj = Resolve-AzDoProject $Project
+        $current = Get-BoardsCurrentIterationInternal $proj $Team
+        $route = '_apis/projects/' + (ConvertTo-AzDoSegment $proj) + '/teams/' + (ConvertTo-AzDoSegment $current.Team) + '/members'
+        $members = @(Invoke-AzDoSkipPagedRequest -Path $route | ForEach-Object identity | Where-Object { $_ -and $_.id })
+        if ($Member -eq '@me') {
+            $id = (Get-AzDoCurrentUser).Id
+            $matched = @($members | Where-Object { $_.id -eq $id })
+        } else {
+            $matched = @($members | Where-Object { $_.uniqueName -eq $Member })
+            if (-not $matched.Count) { $matched = @($members | Where-Object { $_.displayName -eq $Member }) }
+        }
+        if (-not $matched.Count) { throw "Team '$($current.Team)' has no member '$Member'" }
+        if ($matched.Count -gt 1) { throw "Several members of team '$($current.Team)' are called '$Member'; use an email or unique name" }
+        $body = @{}
+        if ($hasHours) { $body.activities = @(@{ capacityPerDay = $PerDay; name = $Activity }) }
+        if ($hasDays) { $body.daysOff = $ranges }
+        $route = Get-BoardsTeamPathInternal $proj $current.Team ('/_apis/work/teamsettings/iterations/' +
+            (ConvertTo-AzDoSegment $current.Iteration.id) + '/capacities/' + (ConvertTo-AzDoSegment $matched[0].id))
+        Invoke-AzDoRequest -Method PATCH -Path $route -Body $body | Out-Null
+        Get-PlanningCapacityAfterWriteInternal $current.Team $proj
 }

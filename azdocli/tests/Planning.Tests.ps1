@@ -20,6 +20,52 @@ function Set-PlanningCapacityFixture {
     Add-Route $Server -Pattern '/proj Team/_apis/work/teamsettings\?' -Body @{ workingDays = @() }
 }
 
+Describe 'Changing member sprint capacity' {
+    It 'resolves members safely and patches only the requested activities or days off' {
+        Reset-Test
+        Set-PlanningSprintFixture
+        Set-PlanningCapacityFixture
+        Add-Route $Server -Pattern '/teams/proj Team/members\?' -Body @{ value = @(
+            @{ identity = @{ id = '11111111-1111-1111-1111-111111111111'; uniqueName = 'test@example.com'; displayName = 'Test User' } },
+            @{ identity = @{ id = 'u-bo'; uniqueName = 'bo@example.com'; displayName = 'Bo' } },
+            @{ identity = @{ id = 'u-b2'; uniqueName = 'bo2@example.com'; displayName = 'Bo' } }
+        ) }
+        Add-Route $Server -Method PATCH -Pattern '/capacities/' -Body @{}
+        Set-AzDoSprintCapacity -Member '@me' -PerDay 6.5 -Activity Development | Out-Null
+        $request = (Get-Requests $Server -Method PATCH)[0]
+        Assert-True ($request.Path.EndsWith('/capacities/11111111-1111-1111-1111-111111111111'))
+        $body = Get-RequestJson $request
+        Assert-Equal '6.5|Development' ("$($body.activities[0].capacityPerDay)|$($body.activities[0].name)")
+        Assert-True ($null -eq $body.PSObject.Properties['daysOff'])
+        Set-AzDoSprintCapacity -Member BO@EXAMPLE.COM -DayOff '2099-03-03', '2099-03-05..2099-03-06' | Out-Null
+        $request = (Get-Requests $Server -Method PATCH)[1]
+        $body = Get-RequestJson $request
+        Assert-Equal 2 @($body.daysOff).Count
+        Assert-True ($null -eq $body.PSObject.Properties['activities'])
+        Assert-True ($request.Body.Contains('2099-03-06T00:00:00Z'))
+        Assert-Throws { Set-AzDoSprintCapacity -Member Bo -PerDay 1 } -Like '*Several members*'
+        Assert-Throws { Set-AzDoSprintCapacity -Member Nobody -PerDay 1 } -Like '*has no member*'
+        Assert-Equal 2 @(Get-Requests $Server -Method PATCH).Count
+        $before = @(Get-Requests $Server).Count
+        Assert-Throws { Set-AzDoSprintCapacity -Member Bo } -Like '*Provide -PerDay or -DayOff*'
+        Assert-Throws { Set-AzDoSprintCapacity -Member Bo -DayOff 2099-03-03 -Activity Testing } -Like '*requires -PerDay*'
+        Assert-Throws { Set-AzDoSprintCapacity -Member Bo -PerDay 25 } -Like '*PerDay*'
+        Assert-Throws { Set-AzDoSprintCapacity -Member Bo -PerDay ([double]::NaN) } -Like '*finite*'
+        Assert-Throws { Set-AzDoSprintCapacity -Member Bo -DayOff '2099-03-06..2099-03-05' } -Like '*ends before it starts*'
+        Assert-Equal $before @(Get-Requests $Server).Count
+    }
+
+    It 'does not disguise an accepted capacity update when the refreshed summary fails' {
+        Reset-Test
+        Set-PlanningSprintFixture
+        Add-Route $Server -Pattern '/teams/proj Team/members\?' -Body @{ value = @(@{ identity = @{ id = 'u-bo'; uniqueName = 'bo@example.com'; displayName = 'Bo' } }) }
+        Add-Route $Server -Method PATCH -Pattern '/capacities/u-bo\?' -Body @{}
+        Add-Route $Server -Pattern '/iterations/it-1/capacities\?' -Status 403 -Body @{ message = 'no summary access' }
+        Assert-Throws { Set-AzDoSprintCapacity -Member Bo -PerDay 1 } -Like '*was saved*refreshed*failed*'
+        Assert-Equal 1 @(Get-Requests $Server -Method PATCH).Count
+    }
+}
+
 Describe 'Sprint capacity' {
     It 'counts from local today and avoids fractional floating-point overallocation' {
         Reset-Test
