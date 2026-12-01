@@ -20,6 +20,32 @@ function Set-ArtifactsDownloadFixture {
 }
 
 Describe 'Universal Package native download' {
+    It 'decodes an independently Windows-compressed vector with extended lengths and repeated matches' {
+        Reset-Test
+        $id = ('B' * 64) + '01'
+        # RtlCompressBuffer, COMPRESSION_FORMAT_XPRESS; expected SHA-256 is of the original 9010 bytes.
+        $vector = 'AAAAAGxpbmUgMCBvZiB0aGUgdW5pdmVyc2FsIHBhY2thZ2Ug27YoAGZpeHR1cmU7IGxBATFHAf8KeHh4WgEyXwENdQEzdwH/EI0BNI8BE6UBNacB/xa9ATa/ARnVAf//v2031wH/HO0BOO8BHwUCOQcC/yIdAjEPEQtgARcA/wL7EQcSDj8C/wKWBP8SEW8C/wv3ExSHAv8L7xQXnwL/C+cVGrcC/wvfFh3PAv8L1xcg5wL/C88YI/8C/wvHGSb//f+/FwP/CjK3GikvA/8LpxssRwP/C5ccL18D/wuHHTJ3A/8Ldx41jwP/C2cfOKcD/wtXIDu/A/8LRyE+1wP/CzciQe8D/wsnI0QHBP8KMxckRx8E/wsHJUo3BP8L9yVNTwT/C+cmUGcE/wvXJ1P//+//fwT/C8coVpcE/wu3KVmvBP8LpypcxwT/C5crX98E/wuHLGL3BP8FWgcA/4QT'
+        Set-ArtifactsDownloadFixture -Items @(@{ path = '/native.bin'; blob = @{ id = $id; size = 9010 } }) `
+            -Blobs @{ $id = @{ Xpress = $true; Bytes = [Convert]::FromBase64String($vector) } }
+        $env:AZDO_PWSH_ALLOW_NONCLOUD = '1'
+        try {
+            $dir = Join-Path $env:AZDO_PWSH_HOME native
+            Save-AzDoUniversalPackage -Feed tools -Name cli -Version 1.2.3 -Path $dir | Out-Null
+            $hash = (Get-FileHash -LiteralPath (Join-Path $dir native.bin) -Algorithm SHA256).Hash
+            Assert-Equal '2716128B9AEFFD09F6E90F0369982457CEE4212DEC605F29ACE9CDCBA2BB2565' $hash
+        } finally { Remove-Item Env:\AZDO_PWSH_ALLOW_NONCLOUD -ErrorAction SilentlyContinue }
+    }
+
+    It 'rejects unexpected discovery hosts without sending the PAT there' {
+        Reset-Test
+        Add-Route $Server -Pattern '/_apis/ResourceAreas' -Body @{ value = @(@{ name = 'dedup'; locationUrl = 'https://untrusted.invalid/' }) }
+        $env:AZDO_PWSH_ALLOW_NONCLOUD = '1'
+        try {
+            Assert-Throws { Save-AzDoUniversalPackage -Feed tools -Name cli -Version 1.2.3 -Path unused } -Like '*unexpected host*'
+            Assert-Equal 1 @(Get-Requests $Server).Count
+        } finally { Remove-Item Env:\AZDO_PWSH_ALLOW_NONCLOUD -ErrorAction SilentlyContinue }
+    }
+
     It 'refuses a dangling destination link instead of following it or reporting generic write failures' {
         Reset-Test
         $id = ('B' * 64) + '01'
