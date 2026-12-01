@@ -167,6 +167,18 @@ Describe 'Transport' {
         Assert-Equal 0 $request.BodyBytes.Length
     }
 
+    It 'sends content and request headers on binary uploads' {
+        Reset-Test
+        Add-Route $Server -Method PUT -Pattern 'chunk' -Body @{ ok = $true }
+        Invoke-AzDoRequest -Method PUT -Path 'proj/_apis/chunk' -RawBody ([byte[]](1, 2, 3)) -Headers @{
+            'Content-Range' = 'bytes 0-2/3'; 'X-Fixture' = 'yes'
+        } | Out-Null
+        $request = (Get-Requests $Server -Method PUT -Pattern 'chunk')[0]
+        Assert-Equal 'bytes 0-2/3' $request.Headers['Content-Range']
+        Assert-Equal 'yes' $request.Headers['X-Fixture']
+        Assert-Equal '1,2,3' ($request.BodyBytes -join ',')
+    }
+
     It 'includes blob compression metadata alongside downloaded bytes' {
         Reset-Test
         Add-Route $Server -Pattern 'compressed' -Headers @{ 'Content-Encoding' = 'xpress' } -Bytes ([byte[]](9, 8, 7))

@@ -346,7 +346,6 @@ function Invoke-AzDoRequest {
         }
         [void]$request.Headers.TryAddWithoutValidation('Accept', 'application/json')
         [void]$request.Headers.TryAddWithoutValidation('User-Agent', 'azdocli-skill-powershell')
-        if ($Headers) { foreach ($hk in $Headers.Keys) { [void]$request.Headers.TryAddWithoutValidation($hk, [string]$Headers[$hk]) } }
         if ($currentMethod -ne 'GET' -and $currentMethod -ne 'DELETE' -or $null -ne $Body -or $RawBody) {
             if ($null -ne $RawBody) {
                 $content = New-Object System.Net.Http.ByteArrayContent(, $RawBody)
@@ -360,6 +359,13 @@ function Invoke-AzDoRequest {
                 if ($JsonPatch) { $ct = 'application/json-patch+json' }
                 if ($ContentType) { $ct = $ContentType }
                 $request.Content = New-Object System.Net.Http.StringContent($json, (New-Object System.Text.UTF8Encoding($false)), $ct)
+            }
+        }
+        if ($Headers) {
+            foreach ($hk in $Headers.Keys) {
+                if ($request.Headers.TryAddWithoutValidation($hk, [string]$Headers[$hk])) { continue }
+                if ($request.Content -and $request.Content.Headers.TryAddWithoutValidation($hk, [string]$Headers[$hk])) { continue }
+                throw "Invalid HTTP header '$hk' for this request"
             }
         }
         try {
