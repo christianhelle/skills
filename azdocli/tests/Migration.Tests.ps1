@@ -20,6 +20,52 @@ function Invoke-MigrationFixture {
 }
 
 Describe 'Migration work items' {
+    It 'uploads attachments once, links them, and rewrites inline references and comments' {
+        $out = Initialize-MigrationFixture
+        $sourceId = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'
+        $targetId = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb'
+        $src = "$($Server.BaseUrl)/src"
+        $dst = "$($Server.BaseUrl)/dst"
+        $sourceUrl = "$src/_apis/wit/attachments/$sourceId`?fileName=photo.png"
+        $targetUrl = "$dst/_apis/wit/attachments/$targetId`?fileName=photo.png"
+        Add-Route $Server -Method POST -Pattern '^/src/Old/_apis/wit/wiql\?' -Body @{ workItems = @(@{ id = 1 }) }
+        Add-Route $Server -Pattern '^/src/Old/_apis/wit/workitems/1\?' -Body @{ id = 1; fields = @{
+            'System.WorkItemType' = 'Task'; 'System.Title' = 'One'; 'System.Description' = "<img src=`"$sourceUrl`">"
+        }; relations = @(@{ rel = 'AttachedFile'; url = $sourceUrl; attributes = @{ name = 'photo.png'; comment = 'screen' } }) }
+        Add-Route $Server -Pattern '^/src/Old/_apis/wit/workitems/1/updates\?' -Body @{ value = @() }
+        Add-Route $Server -Pattern "^/src/_apis/wit/attachments/$sourceId\?" -Bytes ([byte[]]@(0, 1, 128, 255)) -ContentType 'application/octet-stream'
+        Add-Route $Server -Method POST -Pattern '^/dst/New/_apis/wit/workitems/\$Task\?' -Body @{ id = 101 }
+        Add-Route $Server -Method POST -Pattern '^/dst/New/_apis/wit/attachments\?' -Body @{ id = $targetId; url = $targetUrl }
+        Add-Route $Server -Pattern '^/dst/New/_apis/wit/workitems/101\?' -Body @{ id = 101; rev = 9; relations = @(); fields = @{
+            'System.Description' = "<img src=`"$sourceUrl`">"
+        } }
+        Add-Route $Server -Method PATCH -Pattern '^/dst/New/_apis/wit/workitems/101\?' -Body @{ id = 101 }
+        Add-Route $Server -Pattern '^/src/Old/_apis/wit/workItems/1/comments\?' -Body @{ comments = @(
+            @{ id = 11; text = "See $sourceUrl"; createdBy = @{ displayName = 'Alex' }; createdDate = '2024-01-01T10:00:00Z' }
+        ) }
+        Add-Route $Server -Method POST -Pattern '^/dst/New/_apis/wit/workItems/101/comments\?' -Body @{ id = 201 }
+        $result = Invoke-MigrationFixture @{ Phases = 'work_items,wi_attachments,wi_comments'; OutputDir = $out; Yes = $true }
+        $uploads = @(Get-Requests $Server -Method POST -Pattern '^/dst/New/_apis/wit/attachments\?')
+        Assert-Equal 1 $uploads.Count
+        Assert-Equal '0,1,128,255' ($uploads[0].BodyBytes -join ',')
+        Assert-True ($uploads[0].PathAndQuery -match 'fileName=photo.png')
+        $patches = @(Get-Requests $Server -Method PATCH -Pattern '^/dst/New/_apis/wit/workitems/101\?')
+        Assert-Equal 2 $patches.Count
+        $link = Get-RequestJson $patches[0]
+        $relation = $link | Where-Object path -eq '/relations/-'
+        Assert-Equal 'AttachedFile' $relation.value.rel
+        Assert-Equal $targetUrl $relation.value.url
+        Assert-Equal 'screen' $relation.value.attributes.comment
+        $rewrite = Get-RequestJson $patches[1]
+        Assert-Equal 9 ($rewrite | Where-Object path -eq '/rev').value
+        Assert-Equal "<img src=`"$targetUrl`">" ($rewrite | Where-Object path -eq '/fields/System.Description').value
+        $comment = Get-RequestJson @(Get-Requests $Server -Method POST -Pattern '/comments\?')[0]
+        Assert-True ($comment.text.Contains($targetUrl))
+        Assert-True (-not $comment.text.Contains($sourceUrl))
+        $state = ConvertFrom-Json ([IO.File]::ReadAllText($result.StatePath))
+        Assert-Equal $targetUrl $state.id_maps.work_item_attachments.$sourceId
+    }
+
     It 'never replays an uncertain comment write when resuming after a partial failure' {
         $out = Initialize-MigrationFixture
         Add-Route $Server -Method POST -Pattern '^/src/Old/_apis/wit/wiql\?' -Body @{ workItems = @(@{ id = 1 }) }

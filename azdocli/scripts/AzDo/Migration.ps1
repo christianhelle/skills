@@ -14,6 +14,7 @@ $script:MigrationPhaseHandlers = @{
     work_items = 'Invoke-MigrationWorkItemsPhaseInternal'
     wi_links = 'Invoke-MigrationWorkItemLinksPhaseInternal'
     wi_comments = 'Invoke-MigrationWorkItemCommentsPhaseInternal'
+    wi_attachments = 'Invoke-MigrationWorkItemAttachmentsPhaseInternal'
 }
 $script:MigrationFidelity = @{
     process = 'upstream export placeholder; process customizations are not imported'; project = 'recreated; compatible target process required'
@@ -26,11 +27,13 @@ $script:MigrationFidelity = @{
     work_items = 'latest revision recreated; identities are text and history is summarized, not replayed'
     wi_links = 'internal links remapped; external or unmigrated links skipped with warnings'
     wi_comments = 'reposted in order with original author and date annotations; deleted comments omitted'
+    wi_attachments = 'uploaded and linked; supported rich text attachment references remapped'
 }
 $script:MigrationDependencies = @{
     teams_configure = @{ Phase = 'teams_create'; Map = 'teams' }
     wi_links = @{ Phase = 'work_items'; Map = 'work_items' }
     wi_comments = @{ Phase = 'work_items'; Map = 'work_items' }
+    wi_attachments = @{ Phase = 'work_items'; Map = 'work_items' }
 }
 
 function Get-MigrationNowInternal {

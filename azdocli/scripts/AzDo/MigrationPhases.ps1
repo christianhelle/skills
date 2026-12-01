@@ -362,6 +362,118 @@ function Invoke-MigrationWorkItemLinkItemInternal {
     Invoke-MigrationWriteInternal $Context $Tracker @{ Method = 'PATCH'; Path = $target; JsonPatch = $true; Body = $ops } | Out-Null
 }
 
+function Get-MigrationAttachmentIdInternal {
+    param($Connection, [string] $Url)
+    $uri = $null
+    if (-not [uri]::TryCreate($Url, [UriKind]::Absolute, [ref]$uri)) { return }
+    $org = [uri]$Connection.Organization
+    if ($uri.GetLeftPart([UriPartial]::Authority) -ne $org.GetLeftPart([UriPartial]::Authority)) { return }
+    if (-not $uri.AbsolutePath.StartsWith($org.AbsolutePath.TrimEnd('/') + '/', [StringComparison]::OrdinalIgnoreCase)) { return }
+    $match = [regex]::Match($uri.AbsolutePath, '/_apis/wit/attachments/([^/]+)/?$', [Text.RegularExpressions.RegexOptions]::IgnoreCase)
+    $id = [guid]::Empty
+    if ($match.Success -and [guid]::TryParse($match.Groups[1].Value, [ref]$id)) { return $id.ToString() }
+}
+
+function Convert-MigrationAttachmentReferencesInternal {
+    param($Context, [string] $Text)
+    $map = $Context.State.id_maps.work_item_attachments
+    if (-not $Text -or -not $map) { return $Text }
+    $pattern = 'https?://[^\s"''<>()[\]]+/_apis/wit/attachments/[0-9a-fA-F-]{36}(?:\?[^\s"''<>()[\]]*)?'
+    [regex]::Replace($Text, $pattern, [Text.RegularExpressions.MatchEvaluator]{
+        param($match)
+        $id = Get-MigrationAttachmentIdInternal $Context.Source $match.Value
+        if ($id -and $map.ContainsKey($id) -and $map[$id] -notlike 'planned:*') { return $map[$id] }
+        $match.Value
+    }, [Text.RegularExpressions.RegexOptions]::IgnoreCase)
+}
+
+function Invoke-MigrationWorkItemAttachmentsPhaseInternal {
+    param($Context, $Summary)
+    $uploads = New-Object 'Collections.Generic.List[object]'
+    $links = New-Object 'Collections.Generic.List[object]'
+    $rewrites = New-Object 'Collections.Generic.List[object]'
+    $seen = @{}
+    foreach ($mapping in @(Get-MigrationWorkItemMapItemsInternal $Context)) {
+        $sourceId = $mapping.Data.SourceId
+        $path = (ConvertTo-AzDoSegment $Context.Source.Project) + "/_apis/wit/workitems/$sourceId"
+        $item = Invoke-AzDoRequest -Path $path -Query @{ '$expand' = 'Relations' } -Session $Context.Source.Session
+        foreach ($relation in $item.relations) {
+            if ($relation.rel -ne 'AttachedFile') { continue }
+            $id = Get-MigrationAttachmentIdInternal $Context.Source $relation.url
+            if (-not $id) { throw "Work item $sourceId has an invalid or external attachment URL; no attachments were uploaded" }
+            $name = $relation.attributes.name
+            if (-not $name) { $name = $id }
+            if (-not $seen.ContainsKey($id)) {
+                $seen[$id] = $true
+                $uploads.Add(@{ Key = 'upload:' + $id; Data = @{ Id = $id; Url = $relation.url; Name = $name } })
+            }
+            $links.Add(@{ Key = "link:$sourceId`:$id"; Data = @{
+                Id = $id; SourceId = $sourceId; TargetId = $mapping.Data.TargetId
+                Name = $name; Comment = $relation.attributes.comment
+            } })
+        }
+        $rewrites.Add(@{ Key = "rewrite:$sourceId"; Data = $mapping.Data })
+    }
+    Invoke-MigrationItemsInternal $Context $Summary $uploads.ToArray() 'Invoke-MigrationAttachmentUploadItemInternal'
+    if ($Summary.items_failed) { return }
+    Invoke-MigrationItemsInternal $Context $Summary $links.ToArray() 'Invoke-MigrationAttachmentLinkItemInternal'
+    if ($Summary.items_failed) { return }
+    Invoke-MigrationItemsInternal $Context $Summary $rewrites.ToArray() 'Invoke-MigrationAttachmentRewriteItemInternal'
+}
+
+function Invoke-MigrationAttachmentUploadItemInternal {
+    param($Context, $Data, $Tracker)
+    if ($Context.DryRun) { Add-MigrationMapInternal $Tracker work_item_attachments $Data.Id ('planned:' + $Data.Id); return }
+    [byte[]]$bytes = Invoke-AzDoRequest -Url $Data.Url -Query @{ download = $true } -AsBytes -Session $Context.Source.Session
+    $path = (ConvertTo-AzDoSegment $Context.Target.Project) + '/_apis/wit/attachments'
+    $uploaded = Invoke-MigrationWriteInternal $Context $Tracker @{
+        Method = 'POST'; Path = $path; Query = @{ fileName = $Data.Name }; RawBody = $bytes
+    }
+    $id = Get-MigrationAttachmentIdInternal $Context.Target $uploaded.url
+    if (-not $id -or $id -ne $uploaded.id) { throw 'Target attachment response did not contain matching ID and URL' }
+    Add-MigrationMapInternal $Tracker work_item_attachments $Data.Id $uploaded.url
+}
+
+function Invoke-MigrationAttachmentLinkItemInternal {
+    param($Context, $Data, $Tracker)
+    $url = $Context.State.id_maps.work_item_attachments[$Data.Id]
+    if (-not $url) { throw "Attachment '$($Data.Id)' has no successful target upload" }
+    if ($Context.DryRun) { return }
+    $id = ConvertTo-BoardsIdInternal $Data.TargetId
+    $path = (ConvertTo-AzDoSegment $Context.Target.Project) + "/_apis/wit/workitems/$id"
+    $item = Invoke-AzDoRequest -Path $path -Query @{ '$expand' = 'Relations' } -Session $Context.Target.Session
+    $attachmentId = Get-MigrationAttachmentIdInternal $Context.Target $url
+    foreach ($relation in $item.relations) {
+        if ($relation.rel -eq 'AttachedFile' -and (Get-MigrationAttachmentIdInternal $Context.Target $relation.url) -eq $attachmentId) { return }
+    }
+    $attrs = @{ name = $Data.Name }
+    if ($null -ne $Data.Comment) { $attrs.comment = $Data.Comment }
+    $ops = @(@{ op = 'add'; path = '/relations/-'; value = @{ rel = 'AttachedFile'; url = $url; attributes = $attrs } })
+    Invoke-MigrationWriteInternal $Context $Tracker @{
+        Method = 'PATCH'; Path = $path; Query = @{ bypassRules = $true; suppressNotifications = $true }; JsonPatch = $true; Body = $ops
+    } | Out-Null
+}
+
+function Invoke-MigrationAttachmentRewriteItemInternal {
+    param($Context, $Data, $Tracker)
+    if ($Context.DryRun -or -not $Context.State.id_maps.work_item_attachments.Count) { return }
+    $id = ConvertTo-BoardsIdInternal $Data.TargetId
+    $path = (ConvertTo-AzDoSegment $Context.Target.Project) + "/_apis/wit/workitems/$id"
+    $item = Invoke-AzDoRequest -Path $path -Session $Context.Target.Session
+    $ops = @(foreach ($field in @('System.Description','Microsoft.VSTS.TCM.ReproSteps','Microsoft.VSTS.Common.AcceptanceCriteria')) {
+        $original = $item.fields.$field
+        if (-not $original) { continue }
+        $updated = Convert-MigrationAttachmentReferencesInternal $Context $original
+        if ($updated -ne $original) { @{ op = 'replace'; path = '/fields/' + $field; value = $updated } }
+    })
+    if (-not $ops.Count) { return }
+    if (-not $item.rev) { throw "Target work item $id has no revision; refusing to overwrite concurrent edits" }
+    $ops = @(@{ op = 'test'; path = '/rev'; value = $item.rev }) + $ops
+    Invoke-MigrationWriteInternal $Context $Tracker @{
+        Method = 'PATCH'; Path = $path; Query = @{ bypassRules = $true; suppressNotifications = $true }; JsonPatch = $true; Body = $ops
+    } | Out-Null
+}
+
 function Invoke-MigrationWorkItemCommentsPhaseInternal {
     param($Context, $Summary)
     $items = New-Object 'Collections.Generic.List[object]'
@@ -406,7 +518,7 @@ function Invoke-MigrationWorkItemCommentItemInternal {
     $path = (ConvertTo-AzDoSegment $Context.Target.Project) + "/_apis/wit/workItems/$id/comments"
     $created = Invoke-MigrationWriteInternal $Context $Tracker @{
         Method = 'POST'; Path = $path; Query = @{ format = 'markdown' }; ApiVersion = '7.1-preview.4'
-        Body = @{ text = "[Originally by $author on $date]`n`n$($comment.text)" }
+        Body = @{ text = "[Originally by $author on $date]`n`n$(Convert-MigrationAttachmentReferencesInternal $Context $comment.text)" }
     }
     Add-MigrationMapInternal $Tracker work_item_comments $key ([string](ConvertTo-BoardsIdInternal $created.id))
 }
