@@ -1,3 +1,48 @@
+Describe 'Pipeline configuration reads' {
+    It 'lists folders and masks secret definition variables' {
+        Reset-Test
+        Add-Route $Server -Pattern '/build/folders/' -Body @{ value = @(@{ path = '\team\web' }) }
+        Add-Route $Server -Pattern '/build/definitions/42\?' -Body @{ variables = @{ plain = @{ value = 'visible' }; secret = @{ value = 'must-not-leak'; isSecret = $true } } }
+        Assert-Equal '\team\web' @(Get-AzDoPipelineFolder -Path team/web -QueryOrder NameDesc)[0].path
+        $request = (Get-Requests $Server)[0]
+        Assert-True ($request.RawUrl -match '%5Cteam%5Cweb')
+        Assert-True ($request.PathAndQuery.Contains('queryOrder=folderNameDescending'))
+        $variables = @(Get-AzDoPipelineVariable -Id 42)
+        Assert-Equal 'visible' ($variables | Where-Object Name -eq plain).Value
+        Assert-Equal '<secret>' ($variables | Where-Object Name -eq secret).Value
+    }
+
+    It 'filters and pages variable groups and masks secret values when showing a group' {
+        Reset-Test
+        Add-Route $Server -Pattern '/distributedtask/variablegroups\?.*groupIds=4' -Body @{ value = @(@{ id = 4; name = 'shared'; variables = @{ token = @{ value = 'must-not-leak'; isSecret = $true } } }) }
+        Add-Route $Server -Pattern '/distributedtask/variablegroups\?.*continuationToken=5' -Body @{ value = @(@{ id = 6 }) }
+        Add-Route $Server -Pattern '/distributedtask/variablegroups\?.*groupName=' -Times 1 -Headers @{ 'x-ms-continuationtoken' = '5' } -Body @{ value = @(@{ id = 5 }) }
+        Assert-Equal '5,6' ((Get-AzDoVariableGroup -GroupName share -Top 2 -QueryOrder IdAsc -ActionFilter Use | ForEach-Object id) -join ',')
+        $request = (Get-Requests $Server)[0]
+        Assert-True ($request.PathAndQuery.Contains('groupName=*share*'))
+        Assert-True ($request.PathAndQuery.Contains('queryOrder=idAscending'))
+        Assert-True ($request.PathAndQuery.Contains('actionFilter=use'))
+        Assert-Equal '<secret>' (Show-AzDoVariableGroup -Id 4).variables.token.value
+        Assert-Throws { Show-AzDoVariableGroup -Id not-a-number } -Like '*Id*'
+    }
+
+    It 'filters service connections and retains only the authorization scheme' {
+        Reset-Test
+        Add-Route $Server -Pattern '/serviceendpoint/endpoints\?' -Body @{ value = @(@{
+            id = 'ep1'; name = 'azure'; type = 'azurerm'; authorization = @{ scheme = 'ServicePrincipal'; parameters = @{ serviceprincipalkey = 'must-not-leak' } }
+        }) }
+        $endpoint = @(Get-AzDoServiceConnection -Type azurerm)[0]
+        Assert-Equal 'ServicePrincipal' $endpoint.authorization.scheme
+        Assert-True ($null -eq $endpoint.authorization.parameters)
+        $shown = Show-AzDoServiceConnection -Id ep1
+        Assert-Equal 'azure' $shown.name
+        Assert-True ($null -eq $shown.authorization.parameters)
+        $requests = @(Get-Requests $Server)
+        Assert-True ($requests[0].PathAndQuery.Contains('type=azurerm'))
+        Assert-True ($requests[1].PathAndQuery.Contains('endpointIds=ep1'))
+    }
+}
+
 Describe 'Pipeline runs and logs' {
     It 'maps run filters and only follows continuation pages when Top is specified' {
         Reset-Test

@@ -244,3 +244,109 @@ function Get-AzDoPipelineRunLog {
     }
     Invoke-AzDoRequest -Url $log.signedContent.url -Anonymous -AsText
 }
+
+function Get-AzDoPipelineFolder {
+    <# .SYNOPSIS
+    Equivalent of: azdocli pipelines folders list
+    #>
+    [CmdletBinding()]
+    param([string] $Path = '\', [ValidateSet('NameAsc', 'NameDesc', 'None')] [string] $QueryOrder, [string] $Project)
+    $proj = Resolve-AzDoProject $Project
+    $query = [ordered]@{}
+    if ($QueryOrder) { $query.queryOrder = @{ NameAsc = 'folderNameAscending'; NameDesc = 'folderNameDescending'; None = 'none' }[$QueryOrder] }
+    $folder = ConvertTo-PipelinesFolderInternal $Path
+    Invoke-PipelinesPagedInternal -Path ((ConvertTo-AzDoSegment $proj) + '/_apis/build/folders/' + (ConvertTo-AzDoSegment $folder)) -Query $query
+}
+
+function Get-AzDoPipelineVariable {
+    <# .SYNOPSIS
+    Equivalent of: azdocli pipelines variables list
+    #>
+    [CmdletBinding()]
+    param([ValidateRange(1, 2147483647)] [int] $Id, [string] $Name, [string] $Project)
+    if (-not $Id -and -not $Name) { throw 'Either -Id or -Name is required' }
+    $proj = Resolve-AzDoProject $Project
+    if (-not $Id) { $Id = Resolve-PipelinesDefinitionInternal $proj $Name $null '-Id' }
+    $definition = Show-AzDoPipeline -Id $Id -Project $proj
+    foreach ($property in $definition.variables.PSObject.Properties) {
+        $variable = $property.Value
+        $value = $variable.value
+        if ($variable.isSecret) { $value = '<secret>' }
+        [pscustomobject]@{ Name = $property.Name; Value = $value; IsSecret = [bool]$variable.isSecret; AllowOverride = [bool]$variable.allowOverride }
+    }
+}
+
+function Protect-PipelinesGroupInternal {
+    param($Group)
+    foreach ($property in $Group.variables.PSObject.Properties) {
+        if ($property.Value.isSecret) {
+            $property.Value | Add-Member -NotePropertyName value -NotePropertyValue '<secret>' -Force
+        }
+    }
+    $Group
+}
+
+function Get-AzDoVariableGroup {
+    <# .SYNOPSIS
+    Equivalent of: azdocli pipelines variable-groups list
+    #>
+    [CmdletBinding()]
+    param(
+        [string] $GroupName, [ValidateRange(1, 2147483647)] [int] $Top,
+        [ValidateSet('IdAsc', 'IdDesc')] [string] $QueryOrder,
+        [ValidateSet('Manage', 'None', 'Use')] [string] $ActionFilter, [string] $Project
+    )
+    $proj = Resolve-AzDoProject $Project
+    $query = [ordered]@{}
+    if ($GroupName) {
+        if (-not $GroupName.Contains('*')) { $GroupName = "*$GroupName*" }
+        $query.groupName = $GroupName
+    }
+    if ($QueryOrder) { $query.queryOrder = @{ IdAsc = 'idAscending'; IdDesc = 'idDescending' }[$QueryOrder] }
+    if ($ActionFilter) { $query.actionFilter = $ActionFilter.ToLowerInvariant() }
+    Invoke-PipelinesPagedInternal -Path ((ConvertTo-AzDoSegment $proj) + '/_apis/distributedtask/variablegroups') -Query $query -Top $Top |
+        ForEach-Object { Protect-PipelinesGroupInternal $_ }
+}
+
+function Show-AzDoVariableGroup {
+    <# .SYNOPSIS
+    Equivalent of: azdocli pipelines variable-groups show
+    #>
+    [CmdletBinding()]
+    param([Parameter(Mandatory)] [ValidateRange(1, 2147483647)] [int] $Id, [string] $Project)
+    $proj = Resolve-AzDoProject $Project
+    $groups = @(Invoke-PipelinesPagedInternal -Path ((ConvertTo-AzDoSegment $proj) + '/_apis/distributedtask/variablegroups') -Query @{ groupIds = $Id })
+    if (-not $groups.Count) { throw "Variable group $Id not found in project '$proj'" }
+    Protect-PipelinesGroupInternal $groups[0]
+}
+
+function Protect-PipelinesEndpointInternal {
+    param($Endpoint)
+    if ($Endpoint.authorization) {
+        $Endpoint.authorization = [pscustomobject]@{ scheme = $Endpoint.authorization.scheme }
+    }
+    $Endpoint
+}
+
+function Get-AzDoServiceConnection {
+    <# .SYNOPSIS
+    Equivalent of: azdocli pipelines service-connections list
+    #>
+    [CmdletBinding()]
+    param([string] $Type, [string] $Project)
+    $proj = Resolve-AzDoProject $Project
+    Invoke-PipelinesPagedInternal -Path ((ConvertTo-AzDoSegment $proj) + '/_apis/serviceendpoint/endpoints') -Query @{ type = $Type } |
+        ForEach-Object { Protect-PipelinesEndpointInternal $_ }
+}
+
+function Show-AzDoServiceConnection {
+    <# .SYNOPSIS
+    Equivalent of: azdocli pipelines service-connections show
+    #>
+    [CmdletBinding()]
+    param([Parameter(Mandatory)] [string] $Id, [string] $Project)
+    $proj = Resolve-AzDoProject $Project
+    $endpoints = @(Invoke-PipelinesPagedInternal -Path ((ConvertTo-AzDoSegment $proj) + '/_apis/serviceendpoint/endpoints') -Query @{ endpointIds = $Id })
+    if (-not $endpoints.Count) { throw "Service connection '$Id' not found in project '$proj'" }
+    Protect-PipelinesEndpointInternal $endpoints[0]
+}
