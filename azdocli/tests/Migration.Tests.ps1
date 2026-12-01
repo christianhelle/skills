@@ -19,6 +19,28 @@ function Invoke-MigrationFixture {
     Invoke-AzDoMigrateProject -SourceProfile src -TargetProfile dst -Source Old -Target New -WarningAction SilentlyContinue @Options
 }
 
+Describe 'Migration service connections' {
+    It 'exports connection metadata without authorization parameters and never creates target connections' {
+        $out = Initialize-MigrationFixture
+        Add-Route $Server -Pattern '^/src/Old/_apis/serviceendpoint/endpoints\?' -Body @{ value = @(
+            @{ id = 'endpoint-1'; name = 'Production'; type = 'generic'; url = 'https://example.com'
+                authorization = @{ scheme = 'UsernamePassword'; parameters = @{ username = 'user'; password = 'NeverExportThis' } } }
+        ) }
+        $result = Invoke-MigrationFixture @{ Phases = 'service_connections'; OutputDir = $out; DryRun = $true }
+        $export = [IO.File]::ReadAllText((Join-Path $result.OutputDirectory 'service-connections\endpoint-1.json'))
+        Assert-True (-not $export.Contains('NeverExportThis'))
+        $connection = ConvertFrom-Json $export
+        Assert-Equal 'UsernamePassword' $connection.authorization.scheme
+        Assert-True (-not $connection.authorization.parameters)
+        Assert-Equal 'Production' $connection.name
+        $phase = @($result.Phases | Where-Object name -eq service_connections)[0]
+        Assert-Equal 1 $phase.items_done
+        Assert-True ($phase.fidelity -like 'export-only*')
+        Assert-True ($phase.warnings[0] -like '*manual*')
+        Assert-Equal 0 @(Get-Requests $Server | Where-Object Method -ne GET).Count
+    }
+}
+
 Describe 'Migration team configuration' {
     It 'dry-runs new team settings and board details while warning about unmapped iterations' {
         $out = Initialize-MigrationFixture

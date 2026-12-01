@@ -210,6 +210,26 @@ function Invoke-MigrationTeamsConfigurePhaseInternal {
     Invoke-MigrationItemsInternal $Context $Summary $items.ToArray() 'Invoke-MigrationTeamConfigureItemInternal'
 }
 
+function Invoke-MigrationServiceConnectionsPhaseInternal {
+    param($Context, $Summary)
+    $path = (ConvertTo-AzDoSegment $Context.Source.Project) + '/_apis/serviceendpoint/endpoints'
+    $connections = @(Invoke-AzDoPagedRequest -Path $path -Query @{ includeFailed = $true; includeDetails = $true } -Session $Context.Source.Session)
+    $items = @($connections | ForEach-Object { @{ Key = [string]$_.id; Data = $_ } })
+    if ($items.Count) {
+        $note = 'Service connections are exported only; manual recreation and authorization are required on the target'
+        $Summary.warnings += $note
+        Write-Warning $note
+    }
+    Invoke-MigrationItemsInternal $Context $Summary $items 'Invoke-MigrationServiceConnectionItemInternal'
+}
+
+function Invoke-MigrationServiceConnectionItemInternal {
+    param($Context, $Data, $Tracker)
+    $connection = Protect-PipelinesEndpointInternal $Data
+    $name = (ConvertTo-MigrationSafeNameInternal $Data.id) + '.json'
+    Write-MigrationJsonInternal (Join-Path (Join-Path $Context.ProjectDir 'service-connections') $name) $connection
+}
+
 function Invoke-MigrationTeamConfigureItemInternal {
     param($Context, $Data, $Tracker)
     $source = Get-BoardsTeamPathInternal $Context.Source.Project $Data.SourceTeam '/_apis/work'
@@ -232,6 +252,7 @@ function Invoke-MigrationTeamConfigureItemInternal {
                 if ($existing -notcontains $id) { Invoke-MigrationWriteInternal $Context $Tracker @{ Method = 'POST'; Path = $target + '/teamsettings/iterations'; Body = @{ id = $id } } | Out-Null }
             }
         }
+
         settings {
             $settings = Invoke-AzDoRequest -Path ($source + '/teamsettings') -Session $Context.Source.Session
             $body = @{}
