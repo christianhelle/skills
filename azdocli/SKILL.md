@@ -1,17 +1,41 @@
 ---
 name: azdocli
-description: Interact with Azure DevOps via azdocli for repository browsing, PRs and linked work items, pipelines and runs, classic releases, Azure Artifacts feeds and Universal Packages, work items, area and iteration paths, sprints and backlogs, saved queries, projects, teams, and processes. Use when managing repositories, listing my pull requests, queueing or inspecting pipeline runs, releasing a specific build, downloading or publishing Universal Packages, creating or updating work items and their tags, links, attachments, acceptance criteria or history, planning a sprint, sizing or estimating work, reordering a backlog, running a saved query, managing sprints/iterations or area paths, discovering teams or process templates, creating pull requests, or checking for and installing a newer azdocli.
+description: Interact with Azure DevOps via azdocli for repository browsing, PRs and linked work items, pipelines and runs, classic releases, Azure Artifacts feeds and Universal Packages, work items, area and iteration paths, sprints and backlogs, saved queries, projects, teams, processes, and experimental project migration. Use when managing repositories, listing my pull requests, queueing or inspecting pipeline runs, releasing a specific build, downloading or publishing Universal Packages, creating or updating work items and their tags, links, attachments, acceptance criteria or history, planning a sprint, sizing or estimating work, reordering a backlog, running a saved query, managing sprints/iterations or area paths, discovering teams or process templates, creating pull requests, migrating projects, or checking for and installing a newer azdocli. Falls back to a bundled pure PowerShell module on managed machines where azdocli cannot be installed.
 ---
 
 # azdocli
 
 CLI tool for Azure DevOps: <https://github.com/christianhelle/azdocli>
 
+## Choosing a backend
+
+This skill has an application backend and a bundled PowerShell fallback:
+
+1. **azdocli** (preferred). Use it whenever it runs: `azdocli --version` succeeds.
+2. **PowerShell** (partial fallback). A pure PowerShell module that ships with this skill in `scripts/AzDo`. It is meant for enterprise-managed machines where installing or running azdocli is not allowed. It needs Windows PowerShell 5.1 or PowerShell 7+, plus existing Git for cloning or migration. It supports the documented domains and experimental migration with the limitations in [POWERSHELL.md](POWERSHELL.md). Universal Package publishing remains unavailable, and live service interoperability has not been verified.
+
+Pick the backend once, at the start of the task:
+
+- If `azdocli --version` works, use azdocli and follow the rest of this file.
+- If azdocli is missing, ask once whether the user may install it, *unless* any of these hold:
+  - the machine is managed
+  - the user said they can't install software
+  - a previous install attempt was blocked
+  - running azdocli is blocked by policy, for example Application Control or AppLocker ("This program is blocked by group policy")
+
+  In any of those cases, switch to the PowerShell backend without trying to install anything.
+- If the user asks for the PowerShell backend, use it.
+- **Never switch backends because of an authentication, permission or Azure DevOps service error.** Both backends would fail the same way. Report the error instead.
+- Select the backend before making changes. Never automatically replay a write whose outcome is uncertain, even after switching backends. Inspect the resource first.
+- Never try to work around policy: don't change the execution policy, don't download binaries, don't disable TLS validation, don't elevate.
+
+Keep the same conversation either way. For implemented workflows, translate each `azdocli ...` command into its PowerShell function using [POWERSHELL.md](POWERSHELL.md), then present the results the same way. For an unavailable operation, explain the gap rather than calling a nonexistent function or claiming success. Full parity is not yet available.
+
 ## Quick start
 
 ### Installation
 
-If `azdocli` is not installed, use the platform-appropriate one-liner:
+If `azdocli` is not installed and installing it is allowed (see [Choosing a backend](#choosing-a-backend)), use the platform-appropriate one-liner:
 
 | Platform | Command |
 |----------|---------|
@@ -268,6 +292,7 @@ Feeds are organization-scoped by default; pass `--project` (or `--scope project`
 | **boards sprint / backlog** | `boards sprint show/capacity/set-capacity/set-days-off`; `boards backlog list` for the product backlog in order |
 | **boards query** | `boards query --wiql <query>` or `--saved <path-or-id>`; `boards queries` lists the saved ones |
 | **boards area / iteration** | `boards area project ...`/`boards area team ...` and `boards iteration project ...`/`boards iteration team ...` to manage paths, team assignments, and default/backlog iterations |
+| **migrate** | `migrate project` or `migrate batch` for experimental project migration; see the [PowerShell limitations](references/powershell/migration.md) before using the fallback |
 | **self update** | `azdocli --version` — what you have; `check-update` — is there a newer one; `update` — install it (refuses if a package manager owns the binary, naming the command to use instead) |
 | **projects** | `azdocli projects list`; discover teams with `projects teams`, members with `projects members --team <team>`, and templates with `projects processes` |
 
